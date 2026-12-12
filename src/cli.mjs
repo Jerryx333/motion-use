@@ -80,7 +80,7 @@ import { addReview, listReview, updateReview, writeFrameReviewPage } from "./rev
 import { concatParts } from "./concat.mjs";
 import { exportGeo } from "./geo.mjs";
 import { retimeFilm } from "./retime.mjs";
-import { speedFootage, parseSpeedRange } from "./footage-speed.mjs";
+import { speedFootage, parseSpeedRange, anchorFrames } from "./footage-speed.mjs";
 import { exportHandoff, checkHandoff } from "./handoff.mjs";
 import { capturePage, pageKeyTimes, parsePresses } from "./capture.mjs";
 
@@ -139,6 +139,7 @@ Usage: motion-use <command> [options]
                       catches misread acronyms ("AI" as "A-A-I") and polyphones (重试 heard as 重视)
   still [brief]       Render keyframes as PNGs plus a contact sheet (--at 1.5,4 for exact seconds, --shot id,
                       --beats 1 one frame per beat (4: per bar), --guides tints what platform UI covers in portrait feeds,
+                      --anchors captures the frames either side of each narration anchor,
                       --onion 1.2-2 stacks 8 evenly spaced frames of that range into one PNG to judge spacing)
   render [brief]      Render MP4s for every language and format in the brief
                       (--from 6 --to 10: a quick silent preview of that range of a film)
@@ -462,6 +463,7 @@ export async function main(argv) {
         gpu: { type: "boolean" },
         loop: { type: "boolean" },
         beats: { type: "string" },
+        anchors: { type: "boolean" },
         onion: { type: "string" },
         release: { type: "boolean" },
         snapshot: { type: "string" },
@@ -2046,6 +2048,10 @@ async function still(o, [briefPath]) {
     if (at || shotIds || everyBeats) return fail("--onion replaces --at/--shot/--beats; pass one of them", o.json);
   }
   const r = await each(briefPath, o, async (proj, id, out, brief) => {
+    if (o.anchors && (onion || at || shotIds || everyBeats))
+      return { ok: false, id, error: "--anchors cannot be combined with other time selections" };
+    if (o.anchors && !proj.narrationAnchors?.length)
+      return { ok: false, id, error: "--anchors requires narration lines with resolved anchors" };
     if (onion) return onionSkin(proj, id, out, onion, o, brief);
     // --beats n: a frame on every n-th beat of the film's grid, the hits a cut or a UI change should land on.
     let beatTimes = null;
@@ -2071,6 +2077,7 @@ async function still(o, [briefPath]) {
     }
     // Default: one frame per scene, once its content has finished arriving.
     const times =
+      (o.anchors ? anchorFrames(proj.narrationAnchors, proj.fps, proj.total) : null) ??
       at ??
       beatTimes ??
       shotTimes ??
@@ -2080,7 +2087,7 @@ async function still(o, [briefPath]) {
       );
     if (times.some((t) => t >= proj.total))
       return { ok: false, id, error: "--at must be within the film duration" };
-    const selection = shotIds ? `shot-${shotIds.join("-")}` : at ? "at" : everyBeats ? `beats-${everyBeats}` : "review";
+    const selection = o.anchors ? "anchors" : shotIds ? `shot-${shotIds.join("-")}` : at ? "at" : everyBeats ? `beats-${everyBeats}` : "review";
     const run = `${selection}-${crypto.randomUUID().slice(0, 8)}`;
     const dir = path.join(out, "stills", id, run);
     claimDir(dir);

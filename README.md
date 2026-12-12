@@ -193,3 +193,7 @@ Batch course production: [workflow, recovery, narration review, chapters and del
 ### Tutorial and script review
 
 Use `motion-use init demo --mode tutorial` for screenshot steps; `motion-use script review demo --reviewer gemini` for a review saved for agent/author checks; `motion-use redact shot.png --box 40,80,300,60 --out private.png` for screenshot blur. Recommended order: script → review → voiceover listening → narrated draft → full release. See [tutorial and script review](docs/tutorial-and-script-review.md) for transports, facts/platforms, proportional steps and scoped narration waivers.
+
+### Review narration anchors
+
+Run `motion-use still film.json --anchors` to collect the frames immediately before and after each narration anchor in a contact sheet. Boundary samples stay in the film and duplicate frames are removed. Use `validate` to compare those anchors with actual speech start times. For line-based narration, match SCRIPT.md IDs to narration line IDs. The retime proposal preserves source marks and revalidates their placement.

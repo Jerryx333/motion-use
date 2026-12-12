@@ -344,3 +344,14 @@ export function speedFootage(input, { out, still, motion, noise, freeze, minSegm
   fs.writeFileSync(sidecar, JSON.stringify(map, null, 2) + "\n");
   return { ok: true, file: target, map: sidecar, source_duration: r3(info.duration), duration: r3(total), measured_duration: outInfo.duration === null ? null : r3(outInfo.duration), segments: map.segments };
 }
+
+// An exact frame boundary gets one frame on either side. Fractional anchors
+// get the two surrounding frames. Clip to the timeline, then deduplicate.
+export function anchorFrames(anchors, fps, duration) {
+  const last = Math.max(0, Math.ceil(duration * fps - 1e-8) - 1);
+  const frames = anchors.flatMap(t => [
+    Math.ceil(t * fps - 1e-8) - 1,
+    Math.floor(t * fps + 1e-8) + 1,
+  ]).map(frame => Math.max(0, Math.min(last, frame)));
+  return [...new Set(frames)].sort((a, b) => a - b).map(frame => frame / fps);
+}

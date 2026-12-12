@@ -15,7 +15,8 @@ export function retimeFilm(input, { out, keepCaptions = false, scaleTiming = fal
       checked.report.errors.map((e) => `${e.path}: ${e.message}`).join("\n"),
     );
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
-  if (data.narration !== undefined)
+  const lines = Array.isArray(data.narration);
+  if (data.narration !== undefined && !lines)
     throw new Error(
       "retime needs per-shot narration, not a continuous root narration",
     );
@@ -23,7 +24,7 @@ export function retimeFilm(input, { out, keepCaptions = false, scaleTiming = fal
     (data.captions && !keepCaptions) ||
     data.cues ||
     data.audio?.some((a) => !a.shot) ||
-    Object.values(data.videos ?? {}).some((v) => !v.shot)
+    Object.values(data.videos ?? {}).some((v) => !v.shot && !(lines && data.shots.length === 1 && !data.pace))
   )
     throw new Error(
       "Retime before placing external captions, cues, audio or footage; their absolute times need deliberate editing. For captions contained in one shot, use --keep-captions.",
@@ -107,7 +108,8 @@ export function retimeFilm(input, { out, keepCaptions = false, scaleTiming = fal
     );
   if (fs.existsSync(target))
     throw new Error(`${target} already exists; it may contain an old timeline. Do not use it as this command's result; omit --out for a fresh proposal or choose a fresh --out`);
-  const validation = validateFilm(data, dir, { phase: "retime" }).errors.map(
+  const proposal = validateFilm(data, dir, { phase: "retime" });
+  const validation = proposal.errors.map(
     (e) => `${e.path}: ${e.message}`,
   );
   if (validation.length) throw new Error(validation.join("\n"));
@@ -121,6 +123,7 @@ export function retimeFilm(input, { out, keepCaptions = false, scaleTiming = fal
     validation_phase: "narration",
     duration: data.duration,
     changes,
+    ...(lines ? { narration_schedule: proposal.film.narrationSchedule } : {}),
     targetLength: data.brief?.length ?? null,
     warning:
       "A new timeline proposal; target brief.length is preserved. Review choreography, music hits and duration before rendering this file.",

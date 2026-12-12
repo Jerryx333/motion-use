@@ -281,6 +281,15 @@ const sameWords = (a, b) => {
  * Compared shot by shot (id) in the table's language. Returns a lint result with source "drift".
  */
 export function scriptDrift(table, film, lang) {
+  if (Array.isArray(film?.narration)) {
+    const shots = film.narration.map(line => ({ id: line?.id, narration: line?.text }));
+    const result = scriptDrift(table, { shots }, lang);
+    for (const f of result.findings) {
+      f.path = f.path.replace("$.shots", "$.narration").replace("].narration", "].text");
+      f.message = f.message.replace(/\bshot\b/g, "line");
+    }
+    return result;
+  }
   const findings = [];
   const add = (shot, path, text, message) => findings.push({ rule: "script-drift", shot, path, text, message: `${message} (${GUIDE})` });
   const shots = Array.isArray(film?.shots) ? film.shots : [];
@@ -328,5 +337,11 @@ export function lintScriptAndFilm({ script = null, film = null, lang } = {}) {
 /** Lint every narrated language of a film.json object. */
 export function lintFilmNarration(film) {
   const langs = Array.isArray(film?.languages) && film.languages.length ? film.languages : ["en"];
+  if (Array.isArray(film?.narration)) {
+    const lines = film.narration.map(line => ({ id: line?.id, narration: line?.text }));
+    return langs.map(lang => lintNarration(lines, lang, {
+      setting: settingOf(film.brief), pathOf: i => `$.narration[${i}].text`,
+    }));
+  }
   return langs.map((lang) => lintNarration(film?.shots, lang, { setting: settingOf(film?.brief) }));
 }

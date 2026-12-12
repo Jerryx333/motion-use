@@ -201,3 +201,7 @@ still/render 会立即报错。子命令支持 `--help`。
 ### Tutorial and script review
 
 Use `motion-use init demo --mode tutorial` for screenshot steps; `motion-use script review demo --reviewer gemini` for a review saved for agent/author checks; `motion-use redact shot.png --box 40,80,300,60 --out private.png` for screenshot blur. Recommended order: script → review → voiceover listening → narrated draft → full release. See [tutorial and script review](docs/tutorial-and-script-review.md) for transports, facts/platforms, proportional steps and scoped narration waivers.
+
+### 核对长录像中的口播挂点
+
+运行 `motion-use still film.json --anchors`，自动输出每个口播挂点前后的帧和联系表。边界取片内最近一帧，重复帧只取一次。用 `validate` 对照各语言的实际开口时间和顺延量。SCRIPT.md 表格的 ID 应与 narration 列表的句子 ID 相同。retime 保留素材时间和标记，在新时间线上重新验证挂点。跨镜头的绝对时间素材仍须人工调整。

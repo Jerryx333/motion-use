@@ -425,7 +425,7 @@ export function validateFilm(
     const lang = table.lang ?? filmLangs?.[0] ?? "zh";
     const drift = scriptDrift(table, data, lang).findings;
     if (drift.length)
-      warnings.push({ path: "$.shots", message: `script-drift [${lang}]: ${drift.length} shot(s) say something different in SCRIPT.md and film.json (${drift.slice(0, 8).map((f) => f.shot).join(", ")}${drift.length > 8 ? ", …" : ""}); the voiceover reads film.json. Run motion-use script lint for each line` });
+      warnings.push({ path: Array.isArray(data.narration) ? "$.narration" : "$.shots", message: `script-drift [${lang}]: ${drift.length} shot(s) say something different in SCRIPT.md and film.json (${drift.slice(0, 8).map((f) => f.shot).join(", ")}${drift.length > 8 ? ", …" : ""}); the voiceover reads film.json. Run motion-use script lint for each line` });
   }
   const music = data.music ?? "none";
   let musicFile = null,
@@ -1379,6 +1379,7 @@ export async function buildFilm(film, lang, format, outDir, { range = null, guid
       duration: s.end - s.start,
       vo: null,
     })),
+    narrationAnchors: (film.narrationPlans ?? []).map(p => p.anchor).filter(Number.isFinite),
     reviewTimes: film.shots.flatMap((s) => [
       s.start + Math.min(0.2, (s.end - s.start) / 4),
       (s.start + s.end) / 2,
