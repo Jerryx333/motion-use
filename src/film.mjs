@@ -4,6 +4,19 @@ import { validateTeaching } from "./teaching.mjs";
 import { projectInput } from "./projects.mjs";
 import { groupCaptions } from "./caption-plan.mjs";
 import { anchoredTime, sequenceFiles, buildFootage } from "./footage.mjs";
+import { checkMarks, checkSpeedMap, footageAnchorTime } from "./footage-speed.mjs";
+
+// The map written by motion-use footage speed beside the sped-up MP4; it must describe this file.
+function readSpeedMap(rel, video, local) {
+  const file = local(rel);
+  if (!file) return null;
+  let map;
+  try { map = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { throw Error(`speedMap: ${e.message}`); }
+  checkSpeedMap(map);
+  if (map.output?.bytes !== fs.statSync(video).size)
+    throw Error(`speedMap ${rel} was written for a different file than ${path.basename(video)} (${map.output?.file ?? "unknown"}, ${map.output?.bytes ?? "?"} bytes); run motion-use footage speed again`);
+  return { file, map };
+}
 // A film owns its choreography. The CLI owns assets, exact time, packaging and delivery.
 import fs from "node:fs";
 import path from "node:path";
@@ -13,13 +26,19 @@ import { claimDir, audioSeconds, mediaInfo } from "./build.mjs";
 import { execFileSync } from "node:child_process";
 import { writeSubsets, missingGlyphs } from "./fonts.mjs";
 import { writeMusic, MOOD_NAMES, moodBpm } from "./music.mjs";
+import { isExplainer, duckPoints, duckProblems, duckSettings, duckWindows, loopPlan, shiftEnvelope, FILE_FADE } from "./music-library.mjs";
 import { composeMusic } from "./compose.mjs";
 import { peakTime } from "./beats.mjs";
+import { mixAudio } from "./mix.mjs";
 import { esc } from "./html.mjs";
 import { BriefError } from "./brief.mjs";
+import { SETTINGS } from "./narration-lint.mjs";
+import { svgBoxes } from "./diagram.mjs";
 import { resolveNarration } from "./film-voiceover.mjs";
 import { buildNarrationStem } from "./verify.mjs";
 import { readVoManifest, estimateCues } from "./voiceover.mjs";
+import { listProfiles } from "./tts-providers.mjs";
+const defaultProfileName = () => { try { return listProfiles().default; } catch { return null; } };
 import { readingSeconds, READING_RULE } from "./text-probe.mjs";
 import crypto from "node:crypto";
 import { isBlankFrame } from "./motion-check.mjs";
@@ -28,6 +47,15 @@ import { validateRhythm } from "./rhythm.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const FILM_FORMATS = { ...FORMATS, square: [1440, 1440] };
+/** [w, h] of a film format: landscape, vertical, square, or a custom "WxH" (even sides, 64–4096). */
+export function filmFormatSize(f) {
+  if (Object.hasOwn(FILM_FORMATS, f)) return FILM_FORMATS[f];
+  const m = /^(\d{2,4})x(\d{2,4})$/.exec(String(f));
+  if (!m) return null;
+  const [w, h] = [Number(m[1]), Number(m[2])];
+  return w % 2 || h % 2 || w < 64 || h < 64 || w > 4096 || h > 4096 ? null : [w, h];
+}
+const MAX_FOOTAGE_FRAMES = 7200;
 const finite = (x, min, max) => Number.isFinite(x) && x >= min && x <= max;
 const inside = (base, file) => {
   const r = path.relative(base, file);
@@ -91,6 +119,8 @@ export function validateFilm(
   if (!["complete", "narration", "retime"].includes(phase))
     throw new Error("validation phase must be complete, narration or retime");
   if (phase === "retime" && data && typeof data === "object") data = { ...data, music: "none" };
+  // Footage anchors on narration lines read clip placement and speed maps even in the narration phase.
+  const anchorVideos = data && typeof data === "object" && data.videos && typeof data.videos === "object" && !Array.isArray(data.videos) ? data.videos : {};
   if (phase === "narration" && data && typeof data === "object" && !Array.isArray(data)) {
     // Speech generation/retiming do not consume picture, score or sound effects.
     // Project the input for this phase only; never write this projection back to film.json.
@@ -107,6 +137,10 @@ export function validateFilm(
   };
   if (!data || typeof data !== "object" || Array.isArray(data))
     return { errors: [{ path: "$", message: "a film object" }], warnings };
+  // Only what drawing needs is required: name, duration and a composition. Everything else has a
+  // default (one language, one format, 30 fps, one shot over the whole film, no copy, no sound).
+  data = { fps: 30, languages: ["zh"], formats: ["landscape"], copy: {}, ...data };
+  if (data.shots === undefined && finite(data.duration, 1, 3600)) data.shots = [{ id: "main", start: 0, end: data.duration }];
   try { resolveNarrationCheckConfig(data); } catch (e) { error("$.narrationCheck", e.message); }
   const teaching = validateTeaching(data.teaching, { duration: data.duration });
   errors.push(...teaching.errors); warnings.push(...teaching.warnings);
@@ -135,7 +169,9 @@ export function validateFilm(
           if (!finite(v, 1, 3600)) error("$.brief.length", "target seconds, 1–3600");
           else if (finite(data.duration, 1, 3600) && Math.abs(v - data.duration) > 0.5)
             warnings.push({ path: "$.brief.length", message: `the brief asks for ${v} s but the shots cover ${data.duration} s: re-plan the shots and set duration` });
-        } else if (["facts", "platforms"].includes(k)) {
+        } else if (k === "setting") {
+          if (!SETTINGS.includes(v)) error("$.brief.setting", `one of: ${SETTINGS.join(", ")} (where the film is heard; sets the opening rules)`);
+        } else if (["facts", "platforms", "sources"].includes(k)) {
           if (!Array.isArray(v) || v.length > 100 || v.some(x => typeof x !== "string" || !x.trim() || x.length > 500)) error(`$.brief.${k}`, "up to 100 nonempty text entries");
         } else if (typeof v !== "string" || v.length > 500)
           error(`$.brief.${k}`, "text, at most 500 characters");
@@ -145,10 +181,14 @@ export function validateFilm(
     }
   }
   if (!FPS_VALUES.includes(data.fps)) error("$.fps", "24, 25, 30 or 60");
+  for (const k of ["width", "height", "size", "resolution", "canvas"])
+    if (data[k] !== undefined) warnings.push({ path: `$.${k}`, message: 'not a film field and ignored: set the canvas with formats, e.g. ["1400x1920"]' });
+  if (data.anchor !== undefined && (!Array.isArray(data.anchor) || data.anchor.length !== 2 || !data.anchor.every((v) => Number.isFinite(v))))
+    error("$.anchor", "[x, y] in canvas pixels: the point an alpha asset is placed by (render --alpha reports it in frame pixels)");
   if (data.pace !== undefined && !finite(data.pace, 0.5, 2)) error("$.pace", "speech and retime pace multiplier, 0.5–2 (1.25 is faster); regenerate voiceover then retime");
   for (const [key, allowed] of [
     ["languages", null],
-    ["formats", Object.keys(FILM_FORMATS)],
+    ["formats", filmFormatSize],
   ]) {
     const v = data[key];
     if (
@@ -160,14 +200,14 @@ export function validateFilm(
         (x) =>
           typeof x !== "string" ||
           (allowed
-            ? !allowed.includes(x)
+            ? !allowed(x)
             : !/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(x)),
       )
     )
       error(
         `$.${key}`,
         allowed
-          ? `unique formats: ${allowed.join(", ")}`
+          ? 'unique formats: landscape, vertical, square, or a custom "WxH" such as "1400x1920" (even sides, 64–4096)'
           : "1–4 unique language codes",
       );
   }
@@ -176,7 +216,7 @@ export function validateFilm(
     if (!data.narrationReviews || typeof data.narrationReviews !== "object" || Array.isArray(data.narrationReviews)) error("$.narrationReviews", "a map keyed by language/shot-id");
     else for (const [key, review] of Object.entries(data.narrationReviews)) {
       const [lang, id, extra] = key.split("/");
-      if (extra || !Array.isArray(data.languages) || !data.languages.includes(lang) || !(id === "narration" || (Array.isArray(data.shots) && data.shots.some((s) => s?.id === id))))
+      if (extra || !Array.isArray(data.languages) || !data.languages.includes(lang) || !(id === "narration" || (Array.isArray(data.shots) && data.shots.some((s) => s?.id === id)) || (Array.isArray(data.narration) && data.narration.some((l) => l?.id === id))))
         error(`$.narrationReviews.${key}`, "a language and narration shot ID in this film");
       if (!review || !/^[a-f0-9]{64}$/.test(review.sha256 ?? "") || ["script", "heard", "reason"].some((f) => typeof review[f] !== "string" || !review[f].trim() || review[f].length > 16000))
         error(`$.narrationReviews.${key}`, "{sha256, script, heard, reason}: an exact audio/script/transcript review record");
@@ -329,7 +369,7 @@ export function validateFilm(
   if (!data.copy || typeof data.copy !== "object" || Array.isArray(data.copy))
     error("$.copy", "visible text keyed by language, used for font subsetting");
   for (const lang of Array.isArray(data.languages) ? data.languages : []) {
-    const c = data.copy?.[lang];
+    const c = data.copy?.[lang] ?? {};
     if (!c || typeof c !== "object" || Array.isArray(c))
       error(`$.copy.${lang}`, "an object of text strings");
     else
@@ -338,7 +378,7 @@ export function validateFilm(
   }
   const shots = Array.isArray(data.shots) ? data.shots : [];
   if (!shots.length || shots.length > 60)
-    error("$.shots", "1–60 shots, including a purpose and visible action");
+    error("$.shots", "1–60 shots (omit shots for one shot over the whole film)");
   const ids = new Set();
   let end = 0;
   shots.forEach((s, i) => {
@@ -359,8 +399,8 @@ export function validateFilm(
         "shots must cover the timeline without gaps or overlaps",
       );
     end = s.end;
-    text(s.purpose, `${p}.purpose`);
-    text(s.action, `${p}.action`);
+    if (s.purpose !== undefined) text(s.purpose, `${p}.purpose`);
+    if (s.action !== undefined) text(s.action, `${p}.action`);
     if (s.duration !== undefined && s.duration !== "narration") error(`${p}.duration`, '"narration" for retime; start/end remain the execution timeline');
     if (s.tail !== undefined && !finite(s.tail, 0, 10)) error(`${p}.tail`, "narration tail seconds, 0–10");
     if (s.authoredDuration !== undefined && !finite(s.authoredDuration, 1 / data.fps, 3600)) error(`${p}.authoredDuration`, "original choreography duration, at least one frame and at most 3600 seconds; use M.shotTime(t, id)");
@@ -375,7 +415,18 @@ export function validateFilm(
     if (s.holdReason !== undefined) text(s.holdReason, `${p}.holdReason`);
     if (s.cut !== undefined && typeof s.cut !== "boolean")
       error(`${p}.cut`, "true marks a deliberate hard cut into this shot");
+    // Chapters (#121): numbered sections that follow the source document; one chapter may span
+    // several shots, and chapterStart marks the shot that opens it (chapter card + spoken title).
+    if (s.chapter !== undefined) {
+      const ch = s.chapter;
+      if (!ch || typeof ch !== "object" || Array.isArray(ch) || !Number.isInteger(ch.n) || ch.n < 0 || ch.n > 99 || typeof ch.title !== "string" || !ch.title.trim() || ch.title.length > 40 || Object.keys(ch).some((k) => !["n", "title"].includes(k)))
+        error(`${p}.chapter`, "{n: 0–99, title: up to 40 characters}");
+    }
+    if (s.chapterStart !== undefined && typeof s.chapterStart !== "boolean")
+      error(`${p}.chapterStart`, "true on the shot that opens its chapter");
+    if (s.chapterStart && s.chapter === undefined) error(`${p}.chapterStart`, "chapterStart needs a chapter {n, title}");
   });
+  chapterChecks(shots, (p, message) => warnings.push({ path: p, message }));
   if (Math.abs(end - data.duration) > 0.001)
     error("$.shots", "last shot must end at duration");
   directingChecks(data, shots, error, (p, message) =>
@@ -393,7 +444,7 @@ export function validateFilm(
     const lang = table.lang ?? filmLangs?.[0] ?? "zh";
     const drift = scriptDrift(table, data, lang).findings;
     if (drift.length)
-      warnings.push({ path: "$.shots", message: `script-drift [${lang}]: ${drift.length} shot(s) say something different in SCRIPT.md and film.json (${drift.slice(0, 8).map((f) => f.shot).join(", ")}${drift.length > 8 ? ", …" : ""}); the voiceover reads film.json. Run motion-use script lint for each line` });
+      warnings.push({ path: Array.isArray(data.narration) ? "$.narration" : "$.shots", message: `script-drift [${lang}]: ${drift.length} shot(s) say something different in SCRIPT.md and film.json (${drift.slice(0, 8).map((f) => f.shot).join(", ")}${drift.length > 8 ? ", …" : ""}); the voiceover reads film.json. Run motion-use script lint for each line` });
   }
   const music = data.music ?? "none";
   let musicFile = null,
@@ -444,14 +495,26 @@ export function validateFilm(
           if (music.from >= songSeconds)
             error("$.music.from", `the song is ${songSeconds.toFixed(2)} s long; from must start inside it`);
           else if (music.from + data.duration > songSeconds + 0.05)
-            warnings.push({ path: "$.music.from", message: `the song ends ${(music.from + data.duration - songSeconds).toFixed(2)} s before the film` });
+            warnings.push({ path: "$.music.from", message: `the song ends ${(music.from + data.duration - songSeconds).toFixed(2)} s before the film${music.loop === false ? "" : "; it repeats from music.from at a phrase boundary with a crossfade (listen to the join; music.loop:false turns this off)"}` });
         } catch (e) {
           error("$.music.file", e.message);
         }
     }
-    if (music && typeof music === "object" && !Array.isArray(music) &&
-        music.duck !== undefined && typeof music.duck !== "boolean")
-      error("$.music.duck", "a boolean (default true: duck music under voiceover)");
+  }
+  if (typeof music === "object" && music) {
+    for (const p of duckProblems(music.duck)) error(p.path, p.message);
+    if (music.loop !== undefined && typeof music.loop !== "boolean")
+      error("$.music.loop", "true (repeat a short song at phrase boundaries, the default) or false");
+  }
+  // A presenter talks from start to end: the bed under them is a licensed recorded track. A
+  // synthesized pad held for minutes is thin and tiring, so it is reported, not silently delivered.
+  const setting = data.brief?.setting;
+  if (isExplainer(setting) && phase === "complete") {
+    const synth = music === "builtin" || (typeof music === "object" && music && (music.score !== undefined || music.builtin !== undefined));
+    if (synth && !music.why)
+      warnings.push({ path: "$.music", message: `[high] explainer-synth-music: a ${setting} film is narrated end to end; the built-in synthesized music under it is not deliverable. Use a licensed track (motion-use music plan, music add, music audition), or record why synthesized music is right in music.why` });
+    else if (music === "none")
+      warnings.push({ path: "$.music", message: `[high] explainer-no-music: a ${setting} film still needs a low music bed; motion-use music plan lists styles and the licence checks` });
   }
   const bpm =
     data.bpm ??
@@ -465,6 +528,7 @@ export function validateFilm(
   if (data.audio !== undefined && !Array.isArray(data.audio))
     error("$.audio", "an array of local audio clips");
   if (data.audio?.length > 64) error("$.audio", "at most 64 clips");
+  const effects = ["click", "switch", "whoosh", "ding", "stamp", "thud", "paper", "explosion", "train", "map-pin", "page-turn", "low-boom", "type", "delete", "select", "pop", "tick", "rise"];
   (Array.isArray(data.audio) ? data.audio.slice(0, 64) : []).forEach((a, i) => {
     const p = `$.audio[${i}]`;
     if (!a || typeof a !== "object") return error(p, "an audio clip");
@@ -472,10 +536,10 @@ export function validateFilm(
       error(p, "choose a local file or a bundled effect, not both");
     if (
       a.effect !== undefined &&
-      !["click", "switch", "whoosh", "ding", "stamp", "thud", "paper", "explosion", "train", "map-pin", "page-turn", "low-boom"].includes(a.effect)
+      !effects.includes(a.effect)
     )
-      error(`${p}.effect`, "a bundled effect: click, switch, whoosh, ding, stamp, thud, paper, explosion, train, map-pin, page-turn, low-boom");
-    const file = ["click", "switch", "whoosh", "ding", "stamp", "thud", "paper", "explosion", "train", "map-pin", "page-turn", "low-boom"].includes(a.effect)
+      error(`${p}.effect`, `a bundled effect: ${effects.join(", ")}`);
+    const file = effects.includes(a.effect)
         ? path.join(ROOT, "assets", "sfx", `${a.effect}.wav`)
         : local(a.file, `${p}.file`);
     let start;
@@ -488,6 +552,13 @@ export function validateFilm(
       error(`${p}.volume`, "0–2");
     if (a.role !== undefined && !["voiceover", "music", "sfx"].includes(a.role))
       error(`${p}.role`, "voiceover, music or sfx");
+    // pitch: a playback-rate multiplier, like a sampler: 1.06 plays 6% higher and 6% shorter
+    if (a.pitch !== undefined && !finite(a.pitch, 0.5, 2))
+      error(`${p}.pitch`, "0.5–2 (playback rate: pitch and length change together; 1 = as recorded)");
+    // Captions and word timings are not rescaled, so narration plays as recorded.
+    if (a.pitch !== undefined && a.pitch !== 1 && (a.role === "voiceover" || a.lang !== undefined))
+      error(`${p}.pitch`, "not on narration: its captions and word timings would no longer match");
+    const pitch = finite(a.pitch, 0.5, 2) ? a.pitch : 1;
     if (a.align !== undefined && !["start", "peak"].includes(a.align))
       error(`${p}.align`, '"start" (default: the file starts at start) or "peak" (its loudest moment lands at start)');
     if (
@@ -501,19 +572,21 @@ export function validateFilm(
         let trimmed = 0;
         // align "peak": measure where the clip actually hits and move it so that moment lands on start.
         if (a.align === "peak" && Number.isFinite(start) && Number.isFinite(offset)) {
-          peak = peakTime(file, { offset, length: a.length });
+          // measured in source seconds; at a pitch the clip plays faster, so it hits peak / pitch in
+          peak = peakTime(file, { offset, length: a.length }) / pitch;
           start -= peak;
           if (start < 0) {
-            trimmed = -start;
+            trimmed = -start * pitch;
             offset += trimmed;
             start = 0;
           }
         }
+        // length and offset are source seconds; the clip plays for length / pitch
         const length = a.length !== undefined ? a.length - trimmed : sourceSeconds - offset;
         if (
           !finite(length, 0.01, 3600) ||
           offset + length > sourceSeconds + 0.05 ||
-          start + length > data.duration + 0.05
+          start + length / pitch > data.duration + 0.05
         )
           error(
             p,
@@ -524,7 +597,9 @@ export function validateFilm(
           file,
           start,
           offset,
-          length,
+          // on the timeline: played seconds (start + length is where the clip ends)
+          length: pitch === 1 ? length : length / pitch,
+          ...(pitch !== 1 ? { pitch } : {}),
           volume: a.volume ?? 1,
           ...(peak !== undefined ? { peak: Math.round(peak * 1000) / 1000 } : {}),
         });
@@ -590,6 +665,8 @@ export function validateFilm(
       if (!finite(at, 0, data.duration) || !finite(from, 0, 86400) || !finite(rate, 0.25, 4)) throw Error("at/from must be non-negative; rate must be 0.25–4");
       if (v.volume !== undefined && !finite(v.volume, 0, 2)) throw Error("volume must be 0–2");
       if (v.volume > 0 && (rate !== 1 || v.frames)) throw Error("footage sound needs a video file at rate 1");
+      if (v.marks !== undefined) checkMarks(v.marks, "marks");
+      if (v.speedMap !== undefined && v.frames !== undefined) throw Error("speedMap describes a video file made by motion-use footage speed, not an image sequence");
       let sequence, f, info;
       if (v.frames !== undefined) {
         sequence = sequenceFiles(v.frames, (file) => local(file, `${p}.frames`), v.fps, v.startNumber);
@@ -605,6 +682,8 @@ export function validateFilm(
         f = local(v.file, `${p}.file`); if (!f) continue;
         info = mediaInfo(f);
       }
+      const speed = v.speedMap === undefined ? null : readSpeedMap(v.speedMap, f, (file) => local(file, `${p}.speedMap`));
+      if (v.speedMap !== undefined && !speed) continue;
       const shot = v.shot ? shots.find((s) => s.id === v.shot) : shots.find((s) => at >= s.start && at < s.end);
       const end = v.shot ? shot.end : data.duration;
       const room = Math.max(0, (info.duration - from) / rate);
@@ -613,12 +692,12 @@ export function validateFilm(
         throw Error(`length ${length.toFixed?.(3) ?? length} s of film × rate ${rate} = ${(length*rate).toFixed(3)} s of source from ${from}; source duration ${info.duration.toFixed(3)} s, max length ${Math.min(room,end-at).toFixed(3)} s (${v.hold === "last" ? "hold:last permits source overflow" : "set length/from or hold:last"}); film/shot ends at ${end} s`);
       const holdUntil = Math.min(shot?.end ?? data.duration, ...Object.values(data.videos ?? {}).filter((other) => other !== v).map((other) => { try { const t = anchoredTime(other,shots,"at"); return t>at ? t : data.duration; } catch { return data.duration; } }));
       videoFrames += sequence ? Math.min(sequence.length,Math.ceil((from+Math.min(length,room)*rate)*v.fps)-Math.floor(from*v.fps)) : Math.ceil(Math.min(length,room) * data.fps);
-      videos[k] = { file:f, ...(sequence ? {sequence, sourceFps:v.fps}:{}), at, from, rate, length, room, hold:v.hold, holdFrom:shot?.start ?? 0, holdUntil, shot:v.shot, volume:v.volume??0, width:info.w,height:info.h,audio:info.audio };
+      videos[k] = { file:f, ...(sequence ? {sequence, sourceFps:v.fps}:{}), at, from, rate, length, room, hold:v.hold, holdFrom:shot?.start ?? 0, holdUntil, shot:v.shot, volume:v.volume??0, width:info.w,height:info.h,audio:info.audio, ...(speed ? { speedMapFile: speed.file, speedMap: speed.map } : {}) };
     } catch(e) { error(p,e.message); }
   }
 
-  if (videoFrames > 5400)
-    error("$.videos", `${videoFrames} footage frames; keep footage under 5400 frames (90 s at 60 fps) per film`);
+  if (videoFrames > MAX_FOOTAGE_FRAMES)
+    error("$.videos", `${videoFrames} footage frames; at most ${MAX_FOOTAGE_FRAMES} frames per film (4 min at 30 fps)`);
   else if (videoFrames > 1800)
     warnings.push({ path: "$.videos", message: `${videoFrames} footage frames are copied/extracted per language and format; lossless sequence images retain their original size` });
   let glyphs = [];
@@ -626,9 +705,25 @@ export function validateFilm(
   catch (e) { error("$.fonts", `cannot read font: ${e.message}`); }
   if (glyphs.length)
     error("$.copy", `missing font glyphs: ${glyphs.join(" ")}`);
+  // A narration line's footage anchor → film second, through the clip's speed map and placement.
+  const anchorTime = (anchor, p) => {
+    const raw = anchorVideos[anchor.footage];
+    if (typeof anchor.footage !== "string" || !raw || typeof raw !== "object") throw Error(`footage must name a clip in videos (${Object.keys(anchorVideos).join(", ") || "none declared"})`);
+    const built = videos[anchor.footage];
+    if (phase !== "narration" && !built) throw Error(`footage ${anchor.footage} failed validation; fix $.videos.${anchor.footage} first`);
+    let map = built?.speedMap ?? null;
+    if (!built && raw.speedMap !== undefined) {
+      const file = local(raw.speedMap, `${p}.footage`);
+      if (!file) throw Error(`speed map of footage ${anchor.footage} is unreadable`);
+      map = checkSpeedMap(JSON.parse(fs.readFileSync(file, "utf8")));
+    }
+    if (raw.marks !== undefined) checkMarks(raw.marks, `videos.${anchor.footage}.marks`);
+    return footageAnchorTime(anchor, raw, { clipStart: built?.at ?? anchoredTime(raw, shots, "at"), map, length: built?.length });
+  };
   const narration = resolveNarration(
     { ...data, dir, tracks },
     {
+      anchorTime,
       error,
       warn: (p, message) => warnings.push({ path: p, message }),
       requireFiles: requireNarration,
@@ -658,6 +753,7 @@ export function validateFilm(
       narrationConfig: narration.config,
       narrationPlans: narration.plans,
       narrationPending: narration.pending,
+      narrationSchedule: narration.schedule,
     },
     shots,
   };
@@ -708,20 +804,33 @@ export function bluePurpleHex(hex) {
 export const textUnits = (s) =>
   (String(s).match(/[\u2e80-\u9fff\uf900-\ufaff]|[A-Za-z0-9][A-Za-z0-9.%°']*/g) ?? []).length;
 
+/** Chapters run in order, each opened exactly once by its first shot. */
+function chapterChecks(shots, warn) {
+  let prev = null;
+  shots.forEach((s, i) => {
+    const ch = s?.chapter;
+    if (!ch || typeof ch !== "object" || !Number.isInteger(ch.n)) return;
+    const p = `$.shots[${i}]`;
+    const fresh = !prev || prev.n !== ch.n;
+    if (fresh && !s.chapterStart) warn(`${p}.chapterStart`, `first shot of chapter ${ch.n} "${ch.title}"; set chapterStart: true so the chapter card plays and the narration names the chapter`);
+    if (!fresh && s.chapterStart) warn(`${p}.chapterStart`, `chapter ${ch.n} already started in an earlier shot; a chapter spanning shots opens once`);
+    if (!fresh && prev.title !== ch.title) warn(`${p}.chapter`, `chapter ${ch.n} is titled "${prev.title}" in the previous shot`);
+    if (prev && ch.n < prev.n) warn(`${p}.chapter`, `chapter ${ch.n} after chapter ${prev.n}; chapters follow the source document in order`);
+    prev = ch;
+  });
+}
+
 function directingChecks(data, shots, error, warn) {
   const look = data.look;
-  if (look === undefined)
-    warn(
-      "$.look",
-      'lock one style and palette for the whole film: {"style": "...", "palette": "paper"}',
-    );
+  if (look === undefined);
   else if (!look || typeof look !== "object" || Array.isArray(look))
     error("$.look", "{style, palette, character?, allowBluePurple?, allowStatic?}");
   else {
-    if (typeof look.style !== "string" || !look.style.trim())
+    if (look.style !== undefined && (typeof look.style !== "string" || !look.style.trim()))
       error("$.look.style", "one sentence naming the single style of the whole film");
     const pal = look.palette;
-    if (typeof pal === "string") {
+    if (pal === undefined);
+    else if (typeof pal === "string") {
       if (!PALETTES.includes(pal))
         error("$.look.palette", `a palette name (${PALETTES.join(", ")}) or 3–6 hex colors`);
     } else if (
@@ -735,7 +844,7 @@ function directingChecks(data, shots, error, warn) {
         warn("$.look.palette", "more than 6 colors: one accent points at one thing per shot");
       const bp = pal.filter(bluePurpleHex);
       if (bp.length && !look.allowBluePurple)
-        error(
+        warn(
           "$.look.palette",
           `blue-purple ${bp.join(" ")} reads as the generic AI look; choose another color, or set look.allowBluePurple to the reason the subject needs it`,
         );
@@ -853,6 +962,75 @@ export function checkFilm(input, o = {}) {
   };
 }
 
+// A technical design walkthrough (#121): the common chapters of a design document, one shot each.
+const TECH_CHAPTERS = [
+  ["background", "背景", "Background", "要解决的问题"],
+  ["architecture", "整体架构", "Architecture", "各个部分是谁、怎么连"],
+  ["flow", "一次请求怎么走", "One request, end to end", "一次请求经过哪些部分"],
+  ["design", "关键设计", "Key design", "方案里最关键的做法"],
+  ["failures", "异常处理", "Failures", "超时、断线、重试"],
+  ["consistency", "结算与一致性", "Consistency", "结果怎么保证对"],
+  ["risks", "风险", "Risks", "已知风险和应对"],
+  ["work", "各端要做的", "Work per team", "每一端要做的事"],
+  ["rollout", "上线方式和进度", "Rollout and status", "只说核实过的状态"],
+];
+const ZH_ORDINAL = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+function techReviewScaffold(data, o, dir) {
+  const langs = o.lang ? data.languages : ["zh"];
+  data.languages = langs;
+  data.copy = Object.fromEntries(langs.map((l) => [l, { brand: data.copy?.[l]?.brand ?? "TECH REVIEW" }]));
+  data.formats = o.format ? data.formats : ["landscape"];
+  data.brief.setting = "tech-review";
+  // Narrated end to end: a licensed track chosen by listening (motion-use music plan), not the starter score.
+  data.music = "none";
+  // Length follows the document; no target duration to cut content for.
+  delete data.brief.length;
+  data.brief.sources = data.brief.sources ?? [];
+  data.brief.facts = data.brief.facts ?? [];
+  if (!data.brief.speaker) data.brief.speaker = "TODO: who presents (e.g. the engineer who wrote the design)";
+  if (/^\s*TODO\b/.test(data.brief.tone ?? "")) data.brief.tone = "资深同事拿着方案文档的图当面讲，清楚具体";
+  const seconds = 8, cams = ["push", "pan", "pull"];
+  const say = (l, i, zh, en, todo) => (l.startsWith("zh") ? `第${ZH_ORDINAL[i + 1]}部分，${zh}。TODO：${todo}` : `Part ${i + 1}, ${en}. TODO`);
+  data.shots = TECH_CHAPTERS.map(([id, zh, en, todo], i) => ({
+    id,
+    start: i * seconds,
+    end: (i + 1) * seconds,
+    duration: "narration",
+    purpose: `Chapter ${i + 1}: ${en}`,
+    action: i < 3 ? "The design document's container diagram; animation follows the narration on it" : "TODO: the document's diagram for this chapter, and what the animation adds",
+    chapter: { n: i + 1, title: langs[0].startsWith("zh") ? zh : en },
+    chapterStart: true,
+    narration: Object.fromEntries(langs.map((l) => [l, say(l, i, zh, en, todo)])),
+    camera: cams[i % cams.length],
+  }));
+  data.duration = TECH_CHAPTERS.length * seconds;
+  // A review meeting listens to the voice; no score under it (add music.score back if wanted).
+  delete data.rhythm;
+  delete data.music;
+  // The placeholder diagram: boxes read from the SVG the same way an exported document diagram is.
+  fs.mkdirSync(path.join(dir, "assets"), { recursive: true });
+  const svg = path.join(ROOT, "templates", "film", "tech-review", "architecture.svg");
+  fs.copyFileSync(svg, path.join(dir, "assets", "architecture.svg"));
+  const { boxes, paths, width, height } = svgBoxes(fs.readFileSync(svg, "utf8"));
+  data.assets = { ...(data.assets ?? {}), architecture: "assets/architecture.svg" };
+  const zh = langs[0].startsWith("zh");
+  data.data = {
+    ...(data.data ?? {}),
+    diagrams: { architecture: { file: "assets/architecture.svg", width, height, boxes, paths } },
+    walk: {
+      background: { diagram: "architecture", dim: ["legacy"] },
+      architecture: { diagram: "architecture", dim: ["legacy"], views: [["", [800, 470, 1500]]], glow: [[zh ? "整体架构" : "Architecture", "client"]] },
+      flow: { diagram: "architecture", dim: ["legacy"], views: [["", [800, 450, 1500]]], tokens: [[zh ? "请求" : "request", "request", zh ? "请求" : "request", 1.8]] },
+    },
+  };
+  const table = [
+    `| Shot ID | Ch | Chapter title | Spoken copy (${langs[0]}) | Diagram (asset, view) | What the animation adds | Screen text |`,
+    "|---|---|---|---|---|---|---|",
+    ...data.shots.map((s, i) => `| ${s.id} | ${i + 1} | ${s.chapter.title} | ${s.narration[langs[0]]} | ${i < 3 ? "architecture" : "TODO"} | ${i < 3 ? "see film.data.walk" : "TODO"} | TODO |`),
+  ].join("\n");
+  return fs.readFileSync(path.join(ROOT, "templates", "film", "tech-review", "SCRIPT.md"), "utf8").replace("{{CHAPTERS}}", table);
+}
+
 export function initFilm(o, dir) {
   dir = path.resolve(dir);
   const target = path.join(dir, "film.json");
@@ -865,6 +1043,11 @@ export function initFilm(o, dir) {
       throw new BriefError(
         `${f} already exists; choose a fresh project directory`,
       );
+  // Default: the smallest film that renders (film.json + draw.js). Narration, music, a brief, a
+  // look, shot plans and review files come with --template story, or are added by hand when wanted.
+  const template = o.template ?? (["tutorial", "tech-review"].includes(o.mode) || o.setting !== undefined || o.speaker !== undefined ? "story" : "minimal");
+  if (!["minimal", "fx", "story"].includes(template)) throw new BriefError("--template: minimal, fx or story");
+  if (template !== "story") return initSmall(o, dir, template, { target, draw });
   const data = JSON.parse(
     fs.readFileSync(path.join(ROOT, "templates", "film", "film.json"), "utf8"),
   );
@@ -872,6 +1055,17 @@ export function initFilm(o, dir) {
   // Every part a user changes first is a field: fill the brief from flags, keep TODOs for the rest.
   for (const k of ["subject", "purpose", "audience", "tone"])
     if (typeof o[k] === "string" && o[k].trim()) data.brief[k] = o[k].trim();
+  if (o.setting !== undefined) {
+    if (!SETTINGS.includes(o.setting)) throw new BriefError(`--setting: ${SETTINGS.join(", ")}`);
+    data.brief.setting = o.setting;
+    // Narrated end to end: the bed is a licensed track chosen by listening, not the starter score.
+    if (isExplainer(o.setting)) data.music = "none";
+  }
+  if (typeof o.speaker === "string" && o.speaker.trim()) data.brief.speaker = o.speaker.trim();
+  // The machine's default voice profile (motion-use voice use): referenced by name, so every new
+  // project speaks with it; generation still records the resolved engine, voice and rate.
+  const voiceProfile = o.voiceProfile === undefined ? defaultProfileName() : o.voiceProfile;
+  if (voiceProfile && data.voiceover && typeof data.voiceover === "object") data.voiceover.profile = voiceProfile;
   if (o.length !== undefined) {
     const n = Number(o.length);
     if (!finite(n, 1, 3600)) throw new BriefError("--length: seconds, 1–3600");
@@ -892,7 +1086,7 @@ export function initFilm(o, dir) {
     throw new BriefError("--name must be a lowercase slug");
   if (
     !data.formats.length ||
-    data.formats.some((f) => !Object.hasOwn(FILM_FORMATS, f))
+    data.formats.some((f) => !filmFormatSize(f))
   )
     throw new BriefError("--format: landscape, vertical or square");
   if (
@@ -908,8 +1102,18 @@ export function initFilm(o, dir) {
     fs.mkdirSync(path.join(dir,"assets"),{recursive:true});
     fs.copyFileSync(path.join(ROOT,"templates","film","evidence.svg"),path.join(dir,"assets","evidence.svg"));
   }
+  let script = null;
+  if (o.mode === "tech-review") script = techReviewScaffold(data, o, dir);
   fs.mkdirSync(path.dirname(draw), { recursive: true });
   fs.writeFileSync(target, JSON.stringify(data, null, 2) + "\n");
+  if (o.mode === "tech-review") {
+    fs.copyFileSync(path.join(ROOT, "templates", "film", "tech-review", "draw.js"), draw);
+    fs.copyFileSync(path.join(ROOT, "templates", "film", "DIRECTOR.md"), director);
+    fs.writeFileSync(path.join(dir, "SCRIPT.md"), script);
+    fs.copyFileSync(path.join(ROOT, "templates", "film", "SOURCES.md"), sources);
+    fs.mkdirSync(path.join(dir, "reviews"), { recursive: true });
+    return { ok: true, film: target, composition: draw, director, sources, script: path.join(dir, "SCRIPT.md"), mode: "tech-review" };
+  }
   fs.copyFileSync(path.join(ROOT, "templates", "film", o.mode === "tutorial" ? "tutorial.js" : "draw.js"), draw);
   fs.copyFileSync(path.join(ROOT, "templates", "film", "score.js"), path.join(path.dirname(draw), "score.js"));
   fs.copyFileSync(
@@ -920,6 +1124,33 @@ export function initFilm(o, dir) {
   fs.copyFileSync(path.join(ROOT,"templates","film","SOURCES.md"),sources);
   fs.mkdirSync(path.join(dir,"reviews"),{recursive:true});
   return { ok: true, film: target, composition: draw, director, sources, script:path.join(dir,"SCRIPT.md"), mode: "film" };
+}
+
+/** init --template minimal|fx: film.json with only what drawing needs, and a short draw.js. */
+function initSmall(o, dir, template, { target, draw }) {
+  const fx = template === "fx";
+  const data = { version: 1, kind: "film", name: o.name ?? (fx ? "effect" : "my-film"), duration: fx ? 1.5 : 10, fps: 30, languages: ["zh"], formats: [fx ? "vertical" : "landscape"], composition: "composition/draw.js" };
+  const brief = {};
+  for (const k of ["subject", "purpose", "audience", "tone"]) if (typeof o[k] === "string" && o[k].trim()) brief[k] = o[k].trim();
+  if (o.length !== undefined) {
+    const n = Number(o.length);
+    if (!finite(n, 1, 3600)) throw new BriefError("--length: seconds, 1–3600");
+    data.duration = n;
+  }
+  if (Object.keys(brief).length) data.brief = brief;
+  if (o.lang) data.languages = o.lang.split(",");
+  if (o.format) data.formats = o.format.split(",");
+  if (o.palette) {
+    const hex = o.palette.split(",").map((x) => x.trim());
+    data.look = { palette: hex.length > 1 ? hex : o.palette.trim() };
+  }
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(data.name)) throw new BriefError("--name must be a lowercase slug");
+  if (!data.formats.length || data.formats.some((f) => !filmFormatSize(f))) throw new BriefError('--format: landscape, vertical, square or "WxH"');
+  if (!data.languages.length || data.languages.some((l) => !/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(l))) throw new BriefError("--lang: language codes such as zh,en");
+  fs.mkdirSync(path.dirname(draw), { recursive: true });
+  fs.writeFileSync(target, JSON.stringify(data, null, 2) + "\n");
+  fs.copyFileSync(path.join(ROOT, "templates", "film", template, "draw.js"), draw);
+  return { ok: true, film: target, composition: draw, mode: "film", template };
 }
 
 // Subtitles for the narration actually placed in this language: cues timed by the voice
@@ -969,13 +1200,14 @@ export const safeBox = (w, h) =>
     ? { x: w * 0.06, y: h * 0.1, w: w * 0.8, h: h * 0.66 }
     : { x: w * 0.05, y: h * 0.06, w: w * 0.9, h: h * 0.88 };
 
-export async function buildFilm(film, lang, format, outDir, { range = null, guides = false, noCaptions = false, noBgm = false, progress = () => {} } = {}) {
+export async function buildFilm(film, lang, format, outDir, { range = null, guides = false, noCaptions = false, noBgm = false, alpha = false, progress = () => {} } = {}) {
   claimDir(outDir);
-  const [w, h] = FILM_FORMATS[format],
+  const [w, h] = filmFormatSize(format),
     fmt = { w, h, vertical: h > w, name: format };
   // With an external engine the page is a transparent layer over its frames (or empty, carrying
   // only the sound): nothing paints a background, and blur would average against transparency.
-  const overlay = film.engine?.type === "command";
+  // An alpha asset (render --alpha) is the same transparent page with nothing underneath.
+  const overlay = film.engine?.type === "command" || alpha;
   // Copy declared assets only. Never sweep a project folder containing credentials.
   fs.mkdirSync(path.join(outDir, "composition"));
   if (film.source) fs.copyFileSync(film.source, path.join(outDir, "composition", "draw.js"));
@@ -1057,34 +1289,40 @@ export async function buildFilm(film, lang, format, outDir, { range = null, guid
     }
     const volume =
       typeof film.music === "object" ? (film.music.volume ?? 0.6) : 0.6;
-    // Voiceover windows carve the music, with short ramps at both edges.
-    const points = [{ t: 0, v: volume }];
+    const isFile = Boolean(film.musicFile);
+    // Voiceover clips duck the music (a licensed track -20 dB, an authored score -12 dB by
+    // default; music.duck overrides): by default down for each whole clip, so a pause inside a
+    // sentence never lets the bed back up (#130); music.duck.mode "signal" follows the voice level.
     const voices = selectedTracks
-      .filter((a) => a.role === "voiceover" && film.music.duck !== false)
-      .sort((a, b) => a.start - b.start);
-    const windows = [];
-    for (const a of voices) {
-      const prev = windows.at(-1);
-      if (prev && a.start <= prev.end + 0.2)
-        prev.end = Math.max(prev.end, a.start + a.length);
-      else windows.push({ start: a.start, end: a.start + a.length });
+      .filter((a) => a.role === "voiceover")
+      .map((a) => ({ file: a.file, start: a.start, offset: a.offset ?? 0, length: a.length }));
+    const duck = duckSettings(film.music.duck, { file: isFile });
+    const env = film.music.duck !== false && voices.length ? duckPoints(duckWindows(voices, duck), volume, { ...duck, duration: film.duration }) : null;
+    // A licensed song shorter than the film repeats at a phrase boundary with a crossfade.
+    let pieces = [{ start: 0, mediaStart: film.music.from || 0, duration: film.duration, fadeIn: 0, fadeOut: 0 }];
+    if (isFile && film.music.loop !== false) {
+      let songSeconds = null;
+      try { songSeconds = audioSeconds(film.musicFile); } catch {}
+      if (songSeconds) pieces = loopPlan(songSeconds, film.duration, { from: film.music.from || 0, bpm: film.music.bpm });
     }
-    for (const a of windows)
-      points.push(
-        { t: Math.max(0, a.start - 0.15), v: volume },
-        { t: a.start, v: volume * 0.25 },
-        { t: a.end, v: volume * 0.25 },
-        { t: Math.min(film.duration, a.end + 0.2), v: volume },
-      );
-    const unique = [...new Map(points.map((p) => [p.t, p])).values()].sort(
-      (a, b) => a.t - b.t,
-    );
-    mix.push({ id: "film-music", rel, start: 0, mediaStart: film.music.from || 0, seek: Boolean(film.music.from), duration: film.duration, volume, fadeIn: 0, fadeOut: 0.3, track: 10, automation: voices.length ? unique : null });
+    pieces.forEach((p, i) => {
+      const last = i === pieces.length - 1;
+      mix.push({
+        id: i ? `film-music-${i}` : "film-music", rel, start: p.start, mediaStart: p.mediaStart, seek: Boolean(p.mediaStart), duration: p.duration, volume,
+        fadeIn: i ? p.fadeIn : isFile ? FILE_FADE.in : 0,
+        fadeOut: last ? (isFile ? FILE_FADE.out : 0.3) : p.fadeOut,
+        track: i ? 100 + i : 10, automation: env ? shiftEnvelope(env, p.start) : null,
+      });
+    });
   }
   selectedTracks.forEach((a, i) => {
-    const rel = `assets/audio/clip-${i}${path.extname(a.file)}`;
-    fs.copyFileSync(a.file, path.join(outDir, rel));
-    mix.push({ id: `film-audio-${i}`, rel, start: a.start, mediaStart: a.offset, seek: true, duration: a.length, volume: a.volume, fadeIn: 0.015, fadeOut: 0.03, track: 11 + i });
+    // A pitched clip is baked once (resampled like a sampler), so the page's <audio> and the native
+    // mix play the same file: HyperFrames' data-playback-rate would keep the pitch and only stretch time.
+    const pitched = a.pitch !== undefined && a.pitch !== 1;
+    const rel = pitched ? `assets/audio/clip-${i}.wav` : `assets/audio/clip-${i}${path.extname(a.file)}`;
+    if (pitched) mixAudio([{ file: a.file, start: 0, mediaStart: a.offset, duration: a.length, volume: 1, pitch: a.pitch }], a.length, path.join(outDir, rel));
+    else fs.copyFileSync(a.file, path.join(outDir, rel));
+    mix.push({ id: `film-audio-${i}`, rel, start: a.start, mediaStart: pitched ? 0 : a.offset, seek: true, duration: a.length, volume: a.volume, fadeIn: 0.015, fadeOut: 0.03, track: 11 + i });
   });
   // Footage sound, when asked for, is extracted once and placed like any other clip.
   if (!range)
@@ -1116,7 +1354,7 @@ export async function buildFilm(film, lang, format, outDir, { range = null, guid
     bpm: film.bpm,
     lang,
     format,
-    copy: film.copy[lang],
+    copy: film.copy?.[lang] ?? {},
     shots: film.shots,
     rhythm: film.rhythm ?? null,
     motionBlur: overlay ? { samples: 1, shutter: 0 } : (film.motionBlur ?? { samples: 1, shutter: 0 }),
@@ -1163,6 +1401,7 @@ export async function buildFilm(film, lang, format, outDir, { range = null, guid
       duration: s.end - s.start,
       vo: null,
     })),
+    narrationAnchors: (film.narrationPlans ?? []).map(p => p.anchor).filter(Number.isFinite),
     reviewTimes: film.shots.flatMap((s) => [
       s.start + Math.min(0.2, (s.end - s.start) / 4),
       (s.start + s.end) / 2,
@@ -1170,7 +1409,7 @@ export async function buildFilm(film, lang, format, outDir, { range = null, guid
     ]),
     narrationStem,
     narrationTracks: voiceTracks,
-    narrationRequired: film.voiceover !== false,
+    narrationRequired: film.voiceover !== false && Boolean(film.narrationConfig),
     overlay,
     config,
     // the sound of this cut, for the native mix (src/mix.mjs)

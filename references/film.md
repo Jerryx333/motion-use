@@ -22,7 +22,7 @@ Formats: `landscape` 1920×1080, `vertical` 1080×1920, `square` 1440×1440. Fra
 
 Optional `cover: {"at": 6.6}` selects the film second for the rendered PNG cover and the cover copied into `--release` masters. `at` must be a finite number with `0 <= at < duration`; validation reports invalid values at `$.cover.at`. Without it, the cover uses frame 0. If that frame has almost no content, `render` warns and recommends setting `cover.at`; this does not fail delivery. The check reuses the motion check's grayscale Sobel statistics at width 320: fewer than 0.2% of pixels with gradient magnitude above 24 counts as nearly empty, including uniform bright frames. The warning appears in the terminal, verification report and JSON output.
 
-Optional `brief` holds what a user changes first, as fields: `subject`, `purpose` (where it plays, what the viewer does next), `audience`, `tone`, `length` (target seconds) and `reference` (a folder from `motion-use reference`). `init --subject … --purpose … --audience … --tone … --palette … --length …` fills them; validation warns while a field still starts with `TODO` and when `length` differs from the shots' `duration`. Read the brief before planning shots; it is not rendered.
+Optional `brief` holds what a user changes first, as fields: `subject`, `purpose` (where it plays, what the viewer does next), `audience`, `tone`, `length` (target seconds) and `reference` (a folder from `motion-use reference`). `init --subject … --purpose … --audience … --tone … --palette … --length …` fills them; validation warns while a field still starts with `TODO` and when `length` differs from the shots' `duration`. Also `setting` (`feed-short` default, `launch`, `meeting-explainer`, `tech-review`, `course`: where the film is heard, which sets the opening rules in `script lint` and `script review`; see [narration-writing.md](narration-writing.md)), `speaker` (who is talking), `facts` and `platforms` (for `script review`) and `sources` (source files whose excerpts the fact review may check against). Read the brief before planning shots; it is not rendered.
 
 `motion-use reference <url>` saves a published piece for study in `references/<slug>/` (git-ignored): `REFERENCE.md` with the creator, original post and gallery link, the prompt or the skill behind it, `video.mp4` and `breakdown/`. Supported: prompt-motion.com entries; other pages work when they carry a schema.org `VideoObject` or `og:video`. The prompt belongs to its creator: paraphrase what you learn into your own brief, credit borrowed techniques in DIRECTOR.md, and never paste it into a deliverable or commit it.
 
@@ -74,7 +74,7 @@ Composed helpers build on these: `shoot`, `card`, `pill`, `ripple`, `stroke`, `n
 
 `data` holds named values and series (≤ 100 KB) passed to the page as `film.data`; `chart`, `counter` and friends read them by key, and labels may be language maps. Changing a number in `film.json` changes that number in every language and format.
 
-`videos` declares footage: `{"name": {"file": "footage/demo.mp4", "at": 4, "from": 12.5, "rate": 1, "length": 6, "volume": 0}}`. `at` is the film second where the clip starts, `from` the source second, `rate` 0.25–4, and `length` is film seconds (consumes `length × rate` source seconds). The build extracts exactly the frames that window needs (film fps ÷ rate, ≤ 5,400 per film) as JPEGs, and the page loads the frames a seek needs before drawing, so footage stays deterministic and seekable. `motion.video(name, t)` returns the current frame (or `null` outside the clip) for `cover` or `drawImage`. Footage sound plays when `volume > 0`, only at rate 1. Validation rejects clips that run past their source or the film.
+`videos` declares footage: `{"name": {"file": "footage/demo.mp4", "at": 4, "from": 12.5, "rate": 1, "length": 6, "volume": 0}}`. `at` is the film second where the clip starts, `from` the source second, `rate` 0.25–4, and `length` is film seconds (consumes `length × rate` source seconds). The build extracts exactly the frames that window needs (film fps ÷ rate, ≤ 7,200 per film) as JPEGs, and the page loads the frames a seek needs before drawing, so footage stays deterministic and seekable. `motion.video(name, t)` returns the current frame (or `null` outside the clip) for `cover` or `drawImage`. Footage sound plays when `volume > 0`, only at rate 1. Validation rejects clips that run past their source or the film. A long recording sped up by its motion (`motion-use footage speed`) adds `speedMap`; narration lines can then anchor to its moments (see [Speeding up long recordings](#speeding-up-long-recordings-by-their-motion)).
 
 `film.captions` is `[{text, start, end, estimated?}]` for the narration placed in the current language: sentence cues timed by edge-tts when the clip still matches its script, otherwise sentences timed by character share and marked `estimated`. `motion.captions(c, t)` draws them in a safe lower slot. Word-level timing is not available; pass explicit `times` to `words` for word-accurate emphasis.
 
@@ -138,9 +138,11 @@ motion-use then encodes the sequence at the film's fps and continues unchanged: 
 
 **Snapshot.** film.json, and with it the command line, is in every snapshot; files the command names inside the project and every declared `files` entry are stored like drawing code. A file the engine reads that is neither (a module `scene.py` imports, a texture folder) is not: pass it as an argument or declare it under `files`, which the job lists with absolute paths.
 
-## Narration is required by default
+## Narration
 
-Add `narration` to each narrated shot as a language map, e.g. `{"zh":"发一条消息。","en":"Send a message."}`. A root `narration` map instead makes one continuous track. Optional `voiceover` settings accept `dir`, `engine` (`azure`/`edge`/`command`), `voices`, `rate`, `say` and `volume`. Defaults: `voiceover/`, configured Azure or the Edge preview provider, and the bundled Chinese/English voice choices. These defaults are a legacy preview path, not a quality ranking. Choose the narrator with [voice-casting.md](voice-casting.md); other languages need an explicit appropriate voice. `command` additionally takes an argv `command`, explicit `model` and optional `instructions`, requires `--allow-code`, and never falls back to Edge after failure.
+Narration is optional: a film with no `narration` anywhere and no voiceover track is silent. Once any language is narrated, every language of the film must be.
+
+Add `narration` to each narrated shot as a language map, e.g. `{"zh":"发一条消息。","en":"Send a message."}`. A root `narration` map instead makes one continuous track. Optional `voiceover` settings accept `dir`, `engine` (`azure`/`edge`/`command`), `voices`, `rate` and `volume`; with ElevenLabs also `stability`, `similarity`, `delivery` and `take: "one"`, and `maxPause` for any engine. A shot's `delivery` (`"[curious]"`) is spoken before its narration and never captioned (eleven_v4, eleven_v4_turbo, eleven_v3; see [voice-casting.md](voice-casting.md)). Defaults: `voiceover/`, configured Azure or the Edge preview provider, and the bundled Chinese/English voice choices. These defaults are a legacy preview path, not a quality ranking. Choose the narrator with [voice-casting.md](voice-casting.md); other languages need an explicit appropriate voice. `command` additionally takes an argv `command`, explicit `model` and optional `instructions`, requires `--allow-code`, and never falls back to Edge after failure.
 
 `voiceover.say` is an optional string-to-string map, for example `{"有数": "有树"}`: narration “抬头就有数” is sent to TTS as “抬头就有树”, while captions keep “抬头就有数”. Use it when a polyphonic character or tone sandhi is read incorrectly and you want to keep the original subtitles. Keys must be non-empty and values must be strings; replacements run in descending key-length order. The cache and voice manifest use the resulting spoken text, so changing its pronunciation regenerates audio, while unchanged spoken text reuses it. When substitutions change the script, captions use the original text with estimated timing rather than the provider’s substituted cue text.
 
@@ -157,7 +159,10 @@ Final delivery verifies that the voice-only reference actually appears in the MP
 
 ## Sound and narration
 
-`music` accepts `{"score":"composition/score.js","volume":0.6}` (the film's own music, written for it: [music.md](music.md)), `{"file":"audio/song.wav","volume":0.6,"bpm":120,"from":1.3,"duck":true}`, `"none"`, or a built-in bed `{"builtin":"pulse","why":"…","volume":0.6,"hits":[4.6,9.2],"duck":true}`. A built-in bed sounds the same in every film of its mood: without `why` validation warns and `--release` refuses it; an unchanged starter score is refused too. The object forms accept an optional boolean `duck` (default `true`), including `"duck": false` to disable ducking under voiceover. Each release's music is recorded in `~/.local/share/motion-use/music-index.json`, and one that matches an earlier film (same bed, song, or the same instruments, key and tempo) is reported. Built-in moods: `promo`, `explainer`, `pulse` (plucked strings, soft downbeat), `chiptune`, `pentatonic` (plucked D minor pentatonic) and `ambient`; `hits` adds a thump and a plucked accent at those seconds. Root `bpm` wins over the music's BPM; a built-in mood otherwise sets the tempo. Built-in music uses that same tempo, so `motion.beat(seconds)` lines up with it. For imported music, `motion-use beats song.wav` measures the tempo, the first downbeat, per-bar loudness and the drop (4/4 assumed) and prints `{"file", "bpm", "from"}`: `from` is the song second that plays at film second 0, so starting on the downbeat makes `motion.beat(t)` count the song's beats. `still --beats 1` (or `4` for one per bar) renders a frame on every beat of the grid.
+Set `music.duck` to false to keep music at its authored level under narration. True uses the default ducking settings.
+
+`music` accepts `{"score":"composition/score.js","volume":0.6}` (the film's own music, written for it: [music.md](music.md)), `{"file":"audio/song.wav","volume":0.6,"bpm":120,"from":1.3}`, `"none"`, or a built-in bed `{"builtin":"pulse","why":"…","volume":0.6,"hits":[4.6,9.2]}`. A built-in bed sounds the same in every film of its mood: without `why` validation warns, and so does `--release` (with `--gate` it refuses); the same for an unchanged starter score. Each release's music is recorded in `~/.local/share/motion-use/music-index.json`, and one that matches an earlier film (same bed, song, or the same instruments, key and tempo) is reported. Built-in moods: `promo`, `explainer`, `pulse` (plucked strings, soft downbeat), `chiptune`, `pentatonic` (plucked D minor pentatonic) and `ambient`; `hits` adds a thump and a plucked accent at those seconds. Root `bpm` wins over the music's BPM; a built-in mood otherwise sets the tempo. Built-in music uses that same tempo, so `motion.beat(seconds)` lines up with it. For imported music, `motion-use beats song.wav` measures the tempo, the first downbeat, per-bar loudness and the drop (4/4 assumed) and prints `{"file", "bpm", "from"}`: `from` is the song second that plays at film second 0, so starting on the downbeat makes `motion.beat(t)` count the song's beats. `still --beats 1` (or `4` for one per bar) renders a frame on every beat of the grid.
+
 
 `motion-use beats song.wav --drop-at 5.5` places the detected drop at film second 5.5 and prints the aligned `music` line: `from = drop.start - dropAt`, rounded to three decimal places. A negative offset fails with the latest possible film second (`drop.start`); no detected drop also fails. Human output lists bar lines on the film timeline; `--json` includes `film_bars`, an array of seconds at or after film second 0, ending before the song ends, capped at 64 lines (including the final partial bar). With `--from`/`--to`, detection is limited to that range and bar lines stop at the analysed end; `drop.start` and `music.from` remain absolute song seconds. Alignment can start between downbeats, so the film's zero-based `motion.beat(t)` grid need not match these bar lines.
 
@@ -170,13 +175,15 @@ Final delivery verifies that the voice-only reference actually appears in the MP
 
 Times refer to the output timeline. Omitted `length` uses the remaining source duration. Validation rejects a source overrun or a clip running past the film; trim it explicitly or extend the authored picture. Voiceover windows duck the music with short ramps by default. Use `"duck": false` when music should stay at `music.volume` throughout the film; the final fade and master loudness normalization still apply. HyperFrames owns media playback and the final mix; the drawing code does not play audio. `render` normalizes the final track without re-encoding the video. Imported audio must already have suitable authorization.
 
-For bundled licensed sounds, use `{"effect":"click","role":"sfx","start":3.38,"volume":0.6}` instead of a file. Effects: `click`, `switch`, `whoosh`, `ding`; sources/licenses are in ASSETS.md. `start` is the beginning of the file, not its loudest transient. Add `"align": "peak"` to any clip and validation measures where it peaks and moves it so that moment lands on `start` (trimming the head when the clip would begin before 0).
+For bundled licensed sounds, use `{"effect":"click","role":"sfx","start":3.38,"volume":0.6}` instead of a file. Effects: `click`, `switch`, `whoosh`, `ding`, `stamp`, `thud`, `paper`, `explosion`, `train`, `map-pin`, `page-turn`, `low-boom`, and short UI sounds `type` (a key tap), `delete` (a duller backspace tick), `select` (a click-blip), `pop`, `tick` and `rise` (a 0.8 s riser); sources/licenses are in ASSETS.md. `start` is the beginning of the file, not its loudest transient. Add `"align": "peak"` to any clip and validation measures where it peaks and moves it so that moment lands on `start` (trimming the head when the clip would begin before 0).
+
+`"pitch"` (0.5–2, default 1) plays any clip at that playback rate, as a sampler does: pitch and length change together (1.12 is about two semitones higher and lasts 1/1.12 as long; `length` and `offset` stay in source seconds, and the cut-off check uses `length / pitch`). `align:"peak"` still lands the hit on `start`. A run of picks or bullets that climbs a little with each element: `{"effect":"select","start":2.0,"pitch":1}`, `{"effect":"select","start":2.25,"pitch":1.06}`, `{"effect":"select","start":2.5,"pitch":1.12}`, … ; one `type` per typed character (and `delete` per erased one) under typed text, with small pitch variations (0.96–1.04) so a run does not sound like a loop.
 
 ## Delivery review
 
 `render` writes a technical report and contact sheet from the delivered MP4. It checks full-file decoding, measured dimensions/FPS/duration, audio presence, integrated loudness, true peak and per-shot RMS. Black intervals and freeze starts over 0.8 seconds are signals to inspect. Review times include the opening, shot midpoints, the final frame, and both sides of shot boundaries.
 
-`motion` in the report holds the motion lights measured on the MP4: fast movement inside shots, empty mid-film frames, blue-purple share and flashes (WCAG 2.3.1: more than three general flashes in any one second is red, with the window in `flash_windows`) (thresholds and calibration in [directing.md](directing.md)). For authored films a red light fails standard/high delivery, `--release` and `--gate`; draft renders keep red lights as warnings and exit zero when all other checks pass; `--allow-static "why"` / `--allow-blue-purple "why"` (or the matching `look` fields) downgrade it to yellow and are recorded under `motion.allowed`. Films shorter than 20 s get yellow instead of red for pacing. `independent_reviews` lists `reviews/*.md` notes written by someone who watched only the MP4. `motion.demo_similarity` is the share of frames that follow the starter or a bundled example: runs of at least three consecutive frames whose layout matches one demo (edges and brightness, polarity ignored, so a re-coloured copy still counts) while advancing through it in order. A single look-alike frame does not count. A warning at 0.3; never a gate. `render --json` prints a compact summary; add `--verbose` for every narration segment and motion light.
+`motion` in the report holds the motion lights measured on the MP4: fast movement inside shots, empty mid-film frames, blue-purple share and flashes (WCAG 2.3.1: more than three general flashes in any one second is red, with the window in `flash_windows`) (thresholds and calibration in [directing.md](directing.md)). Red lights are warnings in the report; with `--gate` a red light fails the render; `--allow-static "why"` / `--allow-blue-purple "why"` (or the matching `look` fields) downgrade it to yellow and are recorded under `motion.allowed`. Films shorter than 20 s get yellow instead of red for pacing. `independent_reviews` lists `reviews/*.md` notes written by someone who watched only the MP4. `motion.demo_similarity` is the share of frames that follow the starter or a bundled example: runs of at least three consecutive frames whose layout matches one demo (edges and brightness, polarity ignored, so a re-coloured copy still counts) while advancing through it in order. A single look-alike frame does not count. A warning at 0.3; never a gate. `render --json` prints a compact summary; add `--verbose` for every narration segment and motion light.
 
 `narration_check`: before capture, render transcribes every generated narration clip (faster-whisper through `uv`, model `small` unless `--asr-model`; transcripts cached in `voiceover/.motion-use-asr.json` by clip hash) and compares it with its script. Flagged: an acronym or Latin word heard differently ("AI" spoken "A-A-I" — spell it "A I" in the script, subtitles may keep "AI"), a homophone that forms a dictionary word with a many-reading neighbour (重试 heard 重视: the voice read 重 as zhòng — use 再试), a different-sounding word, missing or extra words, or a line under 80 % similar. Plain ASR spelling (它 → 他) is listed but not flagged. Without `uv` or the model the check is skipped with a note. `motion-use voiceover check <dir>` runs it alone; `--no-asr` skips it. With `voiceover.say`, the comparison uses the substituted spoken text.
 
@@ -184,7 +191,7 @@ Chinese comparisons use tone-bearing dictionary readings when the cached ASR res
 
 `canvas_check`: before capture, still and render (including range previews) call the composition at every output frame time across the whole film, in Chrome or motion-render. Too few Canvas arguments, NaN/Infinity numeric arguments or properties, and drawFrame exceptions fail even without `--gate` or with `--no-text-check`; errors list the first time (two decimal seconds), zero-based frame index and affected frame count, grouped into at most 15 entries in terminal and JSON output. `--no-canvas-check` temporarily skips this check for false positives.
 
-`text_check`: render and still draw the film every 0.1 s on a private canvas and measure each `fillText`/`strokeText` box through the current transform. Text partly off the frame for 0.3 s or more is reported with its string and time (a whip through an edge is not); in portrait, text outside `view.safe` likewise. It also reports two different strings drawn over each other while both are at least 25% opaque (a cross-fade that puts the new line where the old one is still fading, a footnote under a translucent subtitle plate): wherever the visible strings change between samples it re-draws every frame, so a 0.08 s overlap is found. An opaque fill drawn between the two (a solid plate) hides the lower one and does not count. It also reports, as warnings only: a line gone before it can be read (0.3 s per word + 0.15 s per CJK character + 0.5 s; a line counts from when its first word or letter appeared, digits are ignored so a rolling counter is one line, and a line still up at the end is not judged), and filled text under WCAG contrast against the median pixel under its box while fully shown for 0.3 s or more (4.5:1; 3:1 for large text, 24 px or more, or 18.66 px at weight 700+, in frame pixels, which most film titles are). For extruded text, draws of the same string and font size within 0.25 em on each axis in one frame are judged only by the last (top) layer; overflow, collision and reading checks still use all draws. The colour is the fill style of the draw call; gradients, patterns and outlines are not judged. For decorative text use `M.texture(c, ctx => { /* text as texture */ })`; the callback is excluded from all text checks. Text drawn into your own offscreen canvas is also not seen, nor text an external engine draws (an overlay composition is measured; see External engines). `--gate` makes a flagged narration line, off-frame text or a collision fail the render; `--no-text-check` skips it.
+`text_check`: render and still draw the film every 0.1 s on a private canvas and measure each `fillText`/`strokeText` box through the current transform. Text partly off the frame for 0.3 s or more is reported with its string and time (a whip through an edge is not); in portrait, text outside `view.safe` likewise. It also reports two different strings drawn over each other while both are at least 25% opaque (a cross-fade that puts the new line where the old one is still fading, a footnote under a translucent subtitle plate): wherever the visible strings change between samples it re-draws every frame, so a 0.08 s overlap is found. An opaque fill drawn between the two (a solid plate) hides the lower one and does not count. It also reports, as warnings only: a line gone before it can be read (0.3 s per word + 0.15 s per CJK character + 0.5 s; a line counts from when its first word or letter appeared, digits are ignored so a rolling counter is one line, and a line still up at the end is not judged), and filled text under WCAG contrast against the median pixel under its box while fully shown for 0.3 s or more (4.5:1; 3:1 for large text, 24 px or more, or 18.66 px at weight 700+, in frame pixels, which most film titles are), and large text (at least 5% of the frame's short side: a hook title) over a busy picture for 0.2 s or more: the picture under the title just before its first draw, on a 64-cell-wide grey grid, with 6% or more of neighbouring cells differing by over 40 of 255 (`kind: "busy"`, `edges`, `at`). Footage that already shows words where the title goes (a hook cut whose shot read "全选。" under the title) measures 16% and up; gradients, grain and ordinary photos stay under 6%. Pick another shot, move the title, or put a plate or dark band under it; a halo or outline drawn first is part of the title and does not count. The colour is the fill style of the draw call; gradients, patterns and outlines are not judged. For decorative text use `M.texture(c, ctx => { /* text as texture */ })`; the callback is excluded from all text checks. Text drawn into your own offscreen canvas is also not seen, nor text an external engine draws (an overlay composition is measured; see External engines). `--gate` makes a flagged narration line, off-frame text or a collision fail the render; `--no-text-check` skips it.
 
 `snapshot`: each full render stores its inputs (film.json, drawing code, voiceover clips and their manifest, footage, images, `files`, an external engine's script files, music; files over 200 MB by hash only) under `out/.snapshots/`, deduplicated by sha256. `render --snapshot <id or release-manifest.json>` restores them and renders into `out/snapshot-<id>/` — the same cut after the narration or film changed (with the same motion-use version, bit-identical).
 
@@ -257,6 +264,25 @@ For measured word timing, `voiceover --engine azure --word-timing` uses Azure Sp
 
 Family names use letters, numbers and hyphens, starting with a letter. Each family needs an existing local TTF/OTF/WOFF/WOFF2 and licence file inside the project. Fonts are subset to film text and drawing-source characters, copied as `assets/fonts/brand-Title.woff2`, and declared under `font-family:"Title"`. In your drawing, use `ctx.font = '700 72px "Title", "Film Sans"'`; bundled fonts remain available as fallback. Validation checks aggregate glyph coverage and rejects unreadable fonts. It does not prove every explicitly selected family covers every string; inspect the actual render for unwanted fallback. Snapshots and handoff include the declared fonts and licence files.
 
+## Diagrams and chapters
+
+For technical design walkthroughs (`init --mode tech-review`, `brief.setting: "tech-review"`; spoken rules in [narration-writing.md](narration-writing.md#technical-design-walkthrough-tech-review-init---mode-tech-review)) the design document's own diagrams are the picture and animation fills in what a still diagram cannot show.
+
+`motion-use diagram boxes <file.svg>` reads a diagram exported as SVG (Feishu/Lark whiteboard, draw.io, Figma, Excalidraw) and prints `{width, height, boxes: {id: {x, y, w, h, label}}, paths: {id: [[x, y], …]}}` in image pixels (the viewBox mapped onto width/height, transforms applied). Shapes are rect, circle, ellipse, image, foreignObject, polygon and closed paths; a shape without an `id` takes the text drawn inside it (「游戏服务」), a group's `id` names its largest shape, duplicates get `-2`. Open paths, lines and polylines that carry an `id` become `paths`. `--into film.json --name arch` writes `data.diagrams.arch` and `assets.arch`; `--out boxes.json` writes a fresh file. A PNG export has no geometry: export SVG, or write the boxes by hand.
+
+Shots may carry `chapter: {n, title}` and `chapterStart: true` on the shot that opens the chapter; a chapter can span several shots. Validation warns when a chapter's first shot lacks `chapterStart`, when a later shot restarts it, and when chapters go backwards.
+
+Drawing helpers (coordinates are diagram pixels; boxes are `[x, y, w, h]`, `{x, y, w, h}`, an id, or `"name:id"`):
+
+- `map = M.diagram(c, image, view?, {rect, alpha})` draws the diagram with `view = [cx, cy, w, h?]` (centre and visible width; `h` defaults to the rect's aspect) fitted by width and height together inside `rect` (default `M.tutorialLayout()`, above the subtitles). Only the visible source region is drawn (nine-argument `drawImage`). `map.p(point|box)` and `map.box(box)` give canvas positions.
+- `M.viewAt(t, [[t0, view], [t1, view], …], {dur: 0.7})` eases the camera between views, e.g. walking a sequence diagram stage by stage.
+- `M.token(c, map, points, k, label?, {hold})` moves a label along a polyline (points or box ids) with the travelled path highlighted; `k` is progress 0–1.
+- `M.glow(c, map, box, k)` outlines a box; `M.dim(c, map, box, k)` greys one out (not used by this design).
+- `M.chapters(c, t, {card: 1.5})` plays a full-frame card (big number, title) for the first `card` seconds of a `chapterStart` shot and pins `3 · 一局怎么走` top-left for every shot of the chapter. Call it before `M.captions`.
+- `M.when(phrase, {shot, off})` is when a phrase of the shot's narration is said (absolute seconds): measured word timing when the voice service gave it, otherwise its position in the text over the voiced part of the shot. A phrase the narration no longer says returns `Infinity`, so the action never appears rather than appearing at a wrong time.
+
+The tech-review template drives these from `film.data.walk[shotId] = {diagram, views: [[phrase, view]], glow: [[phrase, box]], dim: [box], tokens: [[phrase, path | [boxes], label, seconds]]}`; replace the placeholder `assets/architecture.svg` with the document's diagram.
+
 ## Maps and geographic drawing
 
 ```bash
@@ -296,6 +322,30 @@ Declare known provenance in film.json:
 ```
 
 Use null when a source/permission is unknown, rather than guessing. Hashes are computed from the actual copied files. `handoff --check --out <package>` checks those exported bytes. Neither that check nor a declared licence string proves legal permission, current-source freshness or editor compatibility. A new source edit needs a new export; publish masters still go through release manifests.
+
+## Transparent effect assets (`render --alpha`)
+
+`motion-use render <film> --alpha --allow-code` turns a film into a silent, transparent effect asset for a game, an app or an editor: a hit spark, a lightning strike, a level-up burst. The page has no background (`html, body` transparent) and `drawFrame` must paint none: no `M.paper`, no full-canvas `fillRect`. Draw only the effect. If every pixel of every frame comes out opaque, the render fails and says so. Chrome captures RGBA PNGs (the native renderer has no transparent output yet). Motion blur is off, because the running average assumes an opaque background. Sound (music, narration, effects) is left out.
+
+Everything goes in `out/alpha/<id>/`:
+
+| File | What it is |
+| --- | --- |
+| `frames/<name>_0000.png …` | Straight-alpha RGBA PNG sequence, numbered from 0 |
+| `<name>-sheet.png` (or `-sheet-1.png`, `-sheet-2.png` …) | Sprite sheet, left to right then top to bottom; unused cells transparent; at most 4096 px a side, extra frames on more sheets |
+| `<name>.webm` | VP9 with alpha (`yuva420p`): web pages and engines that play video |
+| `<name>.mov` | ProRes 4444 with alpha: After Effects, Premiere, Final Cut, DaVinci |
+| `<name>.gif` | Preview only: GIF alpha is one bit, so soft glow gets a hard edge |
+| `preview.png` | Contact sheet: every few frames over a dark UI colour and over a checkerboard |
+| `<name>.json` | fps, frame count and size, sheet grid, where the frames sat on the film canvas (`source.crop`), the scale, the anchor and which frames the preview shows |
+
+By default frames are cropped to the union of everything drawn across all frames (alpha ≥ 4/255) plus 8 px, with even sides. `--no-trim` keeps the whole canvas, for example when several assets have to share one anchor. `--scale 0.5` shrinks every frame; `--scale fit` picks the largest scale that puts every frame on one sheet (`--sheet-max 8192` raises the 4096 px limit). Scaling runs on premultiplied pixels, so glow keeps no dark fringe. `--outputs sheet,webm` writes only those besides the frames and preview (any of frames, sheet, webm, mov, gif). `--preview-frames 16` sets how many frames the contact sheet shows; the fullest frame (the peak) is always one of them.
+
+The canvas is the film's format: `landscape`, `vertical`, `square`, or a custom `"WxH"` in `formats` (even sides, 64–4096), e.g. `["1600x2000"]` for an explosion wider than 1080. The report names the frames in which the drawing reaches a canvas edge (it is cut off there); `still --alpha` warns the same per still, and shows each still over the dark colour and a checkerboard. Capture runs on several Chrome workers (`--workers` to change; `--gpu` is faster still, with frames that may differ by invisible noise between runs).
+
+Root `anchor: [x, y]` (canvas pixels, e.g. where a bolt lands) is reported in the manifest in frame pixels and as a 0–1 `pivot`, so an engine can place the trimmed frames. Set `duration` and `fps` to what the engine plays (a 1 s hit at 30 fps is 30 frames). `--release`, `--max-size`, `--target`, `--from/--to`, `--snapshot`, `--no-captions` and `--no-bgm` don't apply. An external-engine film is refused, because its frames are opaque.
+
+Glow composited with normal alpha blending on a dark game scene looks a little weaker than in the dark half of `preview.png`. In the engine, an additive blend restores it.
 
 ## Long films assembled from parts
 
@@ -438,7 +488,7 @@ must be contiguous, same size, and inside the project (including symlink targets
 A sequence has no sound. It is copied losslessly at source frame rate: each needed
 source frame once, without intermediate MP4 or JPEG conversion. `from` and `rate`
 work in source seconds as for videos. Snapshots and handoff include source frames.
-Budget: 21,600 source frames in a sequence; at most 5,400 built footage frames per
+Budget: 21,600 source frames in a sequence; at most 7,200 built footage frames per
 film. High-resolution images can still use substantial memory/storage.
 
 For `videos`, `shot` + `offset` replaces `at`; offset is a non-negative delay
@@ -518,3 +568,45 @@ assets/files for loading. This check is lint, not a JavaScript sandbox.
 PNG assets with C2PA `caBX` chunks decode natively. The decoder omits the manifest
 only from its in-memory decode copy; source files, snapshots and colour metadata
 remain intact. This does not verify a content credential or establish asset rights.
+
+### Speeding up long recordings by their motion
+
+A long screen recording rarely wants one speed: a flat 2× rushes the animations, a flat 1.5× runs long. `motion-use footage speed` cuts the recording into still and moving spans with ffmpeg `freezedetect` and speeds each span by its kind:
+
+```bash
+motion-use footage speed capture/demo.mov --out footage/demo-fast.mp4 \
+  --still 3 --motion 2 --span 226-240:1.2 --min-segment 1.5 --mark domino=226
+```
+
+- `--still` / `--motion`: speed of still and moving spans (0.25–16; defaults 3 and 2).
+- `--span from-to:speed`: a span that keeps its own speed, e.g. the part the viewer should watch calmly (repeatable, source seconds, no overlaps). Manual ranges are never merged away.
+- `--min-segment`: auto spans shorter than this (default 1.5 s) join their longer neighbour, so the speed does not jump back and forth.
+- `--noise` / `--freeze`: freezedetect noise level (default `-60dB`) and the shortest still span it reports (default 0.5 s).
+- `--mark name=second`: names a source second for narration anchors (repeatable); `videos.<name>.marks` can add more.
+
+Sound follows each span with an `atempo` chain (3× = 2 × 1.5), so pitch stays the same; a recording without sound gets a silent track. Each span is encoded on its own with a whole number of frames, then joined without re-encoding. The source recording is never changed. Beside the MP4, `demo-fast.speed.json` holds the segments and the "source second → output second" map; declare it with the footage:
+
+```json
+"videos": {"demo": {"file": "footage/demo-fast.mp4", "speedMap": "footage/demo-fast.speed.json", "shot": "walkthrough", "marks": {"settings": 412}}}
+```
+
+Validation refuses a map whose recorded byte size differs from the MP4 (run `footage speed` again after replacing either). Renders store the map in snapshots. A film can use up to 7,200 built footage frames in total (4 minutes at 30 fps). For longer results, lower the film fps or split the film into parts (`concat`).
+
+### Narration anchored to footage moments
+
+For one long recording narrated by many lines, root `narration` can be a list of lines instead of per-shot narration:
+
+```json
+"narration": [
+  {"id": "l05", "text": {"zh": "先打开设置。"}, "at": {"footage": "demo", "mark": "settings"}},
+  {"id": "l06", "text": {"zh": "多米诺这页一出来……"}, "at": {"footage": "demo", "t": 226}},
+  {"id": "l07", "text": {"zh": "转场之前先说。"}, "at": {"footage": "demo", "mark": "domino", "offset": -2.5}, "gap": 0.2},
+  {"id": "l08", "text": {"zh": "最后一句。"}, "at": 61.5}
+]
+```
+
+- `at` is a film second, or a footage moment: `footage` names a `videos` clip, `t` is a second of the **original** recording (through `speedMap` when the clip has one) or `mark` names one, `offset` moves it earlier (negative) or later. The clip's `at`/`shot`/`offset`, `from` and `rate` are applied; a moment outside the played part of the clip is an error.
+- Lines are spoken in list order. Each starts at max(anchor, previous line's end + `gap`) (`gap` default 0.4 s), per language, since each language's clip has its own length.
+- `validate` reports every pushed line as a warning (how far, and `still --at <anchor>,<start>` to check the picture at both moments) and prints the schedule (`narration_schedule` in `--json`). A line that would run past the film's last spoken second (duration − 0.1 s) is an error; speech is never truncated.
+- Line ids name the audio files (`voiceover/<lang>/<id>.mp3`) and `narrationReviews` keys; they must differ from shot ids. `retime` does not apply to line narration.
+

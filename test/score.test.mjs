@@ -109,7 +109,7 @@ test("films must choose their music: a built-in bed needs a reason, a score is a
 
 test("init starts every film with a score to replace, and knows when it was not", () => {
   const dir = path.join(tmp(), "film");
-  const r = initFilm({}, dir);
+  const r = initFilm({ template: "story" }, dir);
   const f = path.join(path.dirname(r.composition), "score.js");
   assert.ok(isStarterScore(f));
   assert.equal(JSON.parse(fs.readFileSync(r.film, "utf8")).music.score, "composition/score.js");

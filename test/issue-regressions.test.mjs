@@ -23,7 +23,7 @@ const native = findRenderer();
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "motion-issues-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  initFilm({ lang: "en", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "en", format: "landscape" }, dir);
   const file = path.join(dir, "film.json"), data = JSON.parse(fs.readFileSync(file));
   Object.assign(data, { duration: 4, voiceover: false, music: "none", shots: [
     { id: "a", start: 0, end: 2, purpose: "test picture", action: "a square moves" },
@@ -192,11 +192,11 @@ test("#85 real probe recognizes only geometrically aligned colour repaint; #86 t
   assert.ok(collisionRuns(probe.samples).some((r) => r.text === "pushed 8a814e1 nas" && r.other === "8a814e1"), "wrong offset still collides");
 });
 
-test("#89 a static red draft exits zero, while high and explicit gate still fail", { timeout: 180000 }, (t) => {
+test("#89 a static red render exits zero at any quality; --gate makes it fail", { timeout: 180000 }, (t) => {
   if (native.missing) return t.skip("native renderer not available");
   const p = fixture(t);
   fs.writeFileSync(path.join(p.dir, "composition/draw.js"), 'window.drawFrame=(c,t,f,v)=>{c.fillStyle="#5555dd";c.fillRect(0,0,v.width,v.height);c.fillStyle="#ffffff";c.fillRect(50,50,300,300);};');
-  for (const [quality, gate, expected] of [["draft", false, 0], ["draft", true, 1], ["high", false, 1]]) {
+  for (const [quality, gate, expected] of [["draft", false, 0], ["draft", true, 1], ["high", false, 0], ["high", true, 1]]) {
     const r = cli("render", p.dir, "--allow-code", "--quality", quality, "--no-asr", "--no-text-check", "--out", path.join(p.dir, `out-${quality}-${gate}`), ...(gate ? ["--gate"] : []));
     assert.equal(r.status, expected, r.stdout + r.stderr);
     const result = JSON.parse(r.stdout);

@@ -1,15 +1,21 @@
+# Forks (repository owner other than leeguooooo) always run on GitHub-hosted runners: the build Mac is not theirs.
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
+# Runners: the self-hosted `build` Mac by default; set the repository variable USE_HOSTED_RUNNERS=true
+# to go back to GitHub-hosted Linux + macOS.
 jobs:
   test:
+    # GitHub-hosted runners when the repository variable USE_HOSTED_RUNNERS is "true"; otherwise the
+    # self-hosted `build` Mac, where fork PRs must not run.
+    if: (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        os: ${{ fromJSON((vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') && '["ubuntu-latest","macos-latest"]' || '["build"]') }}
+    runs-on: ${{ matrix.os == 'build' && fromJSON('["self-hosted","build"]') || matrix.os }}
     env:
       MOTION_USE_NO_UPDATE_CHECK: "1"
     steps:
@@ -20,10 +26,10 @@ jobs:
           cache: npm
       - name: ffmpeg
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; else brew install ffmpeg; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; else command -v ffmpeg >/dev/null || brew install ffmpeg; fi
       - run: npm ci --ignore-scripts
       - run: npm run lint
-      - run: npm test
+      - run: node --test --test-concurrency=1 test/*.test.mjs
       - run: node scripts/licenses.mjs > /dev/null
       - run: node bin/motion-use.mjs doctor --install-browser
       - name: offline frame review interaction
@@ -57,6 +63,8 @@ jobs:
           node bin/motion-use.mjs verify --manifest "$RUNNER_TEMP/film/out/release/release-manifest.json"
       - uses: actions/upload-artifact@v4
         if: always()
+        # artifact storage can be unavailable on this account; the smoke files are only a convenience
+        continue-on-error: true
         with:
           name: smoke-${{ matrix.os }}
           path: |
@@ -65,7 +73,10 @@ jobs:
             examples/*/out/stills/**/*.png
           if-no-files-found: ignore
   installer:
-    runs-on: ubuntu-latest
+    # GitHub-hosted runners when the repository variable USE_HOSTED_RUNNERS is "true"; otherwise the
+    # self-hosted `build` Mac, where fork PRs must not run.
+    if: (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') && 'ubuntu-latest' || fromJSON('["self-hosted","build"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

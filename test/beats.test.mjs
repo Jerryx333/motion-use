@@ -118,7 +118,7 @@ test("follow is a pure function of time that eases to each new target with a sma
 
 test("a sound effect aligned by its peak hits on start; imported music can start mid-song", () => {
   const dir = temp();
-  initFilm({ lang: "en", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "en", format: "landscape" }, dir);
   const file = path.join(dir, "film.json"), data = JSON.parse(fs.readFileSync(file, "utf8"));
   data.voiceover = false;
   const hit = peakTime(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "assets", "sfx", "whoosh.wav"));

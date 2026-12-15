@@ -17,7 +17,7 @@ const cli = (...args) => spawnSync(process.execPath, ['bin/motion-use.mjs', ...a
 function fixture(t, { heard = '1加5是6', model = 'medium', fallbackModel = null } = {}) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'mu-asr-cli-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  initFilm({lang:'zh',format:'square'},dir);
+  initFilm({ template: "story",lang:'zh',format:'square'},dir);
   const file = path.join(dir,'film.json'), data = JSON.parse(fs.readFileSync(file));
   Object.assign(data,{duration:2,music:'none',voiceover:{dir:'voiceover',engine:'azure'},narrationCheck:{model,...(fallbackModel ? {fallbackModel} : {})},shots:[{id:'a',start:0,end:2,purpose:'math',action:'move a number',narration:{zh:'一加五是六'}}]});
   const vo = path.join(dir,'voiceover'); fs.mkdirSync(path.join(vo,'zh'),{recursive:true});
@@ -51,9 +51,9 @@ test('CLI uses pinned model over environment and exposes automatic versus listen
   assert.match(content,/Human review: UNREVIEWED/);
 });
 
-test('release rejects failed math even with skip waiver and records review evidence before rejection', t=>{
+test('release --gate rejects failed math even with skip waiver and records review evidence before rejection', t=>{
   const p = fixture(t,{heard:'1加56'});
-  const r = cli('render',p.dir,'--allow-code','--release','--allow-asr-skip','offline review reason','--json');
+  const r = cli('render',p.dir,'--allow-code','--release','--gate','--allow-asr-skip','offline review reason','--json');
   assert.equal(r.status,1,r.stdout+r.stderr);
   const result = JSON.parse(r.stdout);
   assert.equal(result.narration_check.status,'FAIL');
@@ -87,7 +87,7 @@ test('snapshot replay freezes ASR model and parameters over project, CLI and env
   const film=checkFilm(p.dir).film;
   const frozen={model:'large-v3',fallbackModel:null,params:{beam_size:3,vad_filter:false,condition_on_previous_text:false},comparatorVersion:'2'};
   const snapshot=createSnapshot(film,p.file,out,{renderOptions:{narrationCheck:frozen,noAsr:false,asrWaiver:null}});
-  const r=cli('render',p.dir,'--allow-code','--release','--snapshot',snapshot.id,'--asr-model','small','--out',out,'--json');
+  const r=cli('render',p.dir,'--allow-code','--release','--gate','--snapshot',snapshot.id,'--asr-model','small','--out',out,'--json');
   assert.equal(r.status,1,r.stdout+r.stderr);
   const result=JSON.parse(r.stdout);
   assert.equal(result.narration_check.status,'SKIPPED');

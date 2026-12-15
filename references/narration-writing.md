@@ -12,6 +12,42 @@ So the order is:
 
 No framework or fill-in structure replaces step 1. A script built from a template sounds like the template.
 
+## Where the film is heard (`brief.setting`)
+
+The opening depends on where people hear it. Set `brief.setting` (`motion-use init --setting …`):
+
+| Setting | Who is talking | Opening |
+|---|---|---|
+| `feed-short` (default when absent) | a clip in a feed, three seconds to earn attention | the first line is said while pointing at the picture |
+| `launch` | a product film for people seeing it the first time | also opens on the picture |
+| `meeting-explainer` | a colleague presenting in a review meeting or an internal walkthrough | say what today is about, then the approach itself; no hook, no outline preview |
+| `tech-review` | a colleague walking a design review through the design document, chapter by chapter | each chapter opens by naming itself (「第二部分，整体架构。」), then the content; no other spoken scaffolding |
+| `course` | a lesson | say what the listener will be able to do, then start |
+
+**"The first line points at the picture" is a short-video rule, not a rule for every film.** In a review meeting nobody opens with a hook and answers their own question. For `meeting-explainer`, `tech-review` and `course`, `script lint` drops `opening-quantity` / `opening-rule` and instead reports `opening-hook` (a question in the first shot) and `rhetorical-question` (two or more questions in the script); `script review` swaps the reviewer persona and the opening rule. `brief.speaker` (for example 「团队里的资深同事」) names who is talking; the review prompt speaks as that person with `brief.tone`.
+
+Same content, two openings:
+
+> feed-short: 你看这颗骰子。点下去，点数当场就出，棋子跟着就走。
+>
+> meeting-explainer: 今天讲对局的校验方案。人机局整局由客户端在本地算完；开局时服务端发种子，打完服务端用同一个种子重算，名次以重算为准。
+>
+> tech-review: 第一部分，背景。人机局整局由客户端在本地算完，服务端只在开局发种子、打完重算，所以名次和奖励要靠重算才能定。
+
+### Technical design walkthrough (`tech-review`, `init --mode tech-review`)
+
+A design review walks the design document's own sections in order — usually background, architecture, one request (or one match) end to end, key designs, failures (timeouts, disconnects, retries), settlement/consistency, risks, what each team does, rollout and status. The chapter number is the structure, so nothing else has to announce it:
+
+- Each chapter opens with its name — 「第二部分，整体架构。」 — and the next sentence is the content. `script lint` reports `chapter-open` when a shot with `chapterStart` does not.
+- No hook, no question to the room, no outline preview, no 「这里有个细节要注意」, no 「N 件事」 inside a chapter; these are `high` priority in this setting.
+- Progress and status only as verified: 「已部署到测试环境」「在某分支开发中、还没合进测试环境」. Never guess 「还在方案阶段」; put unverified status in `brief.facts` only after checking, and the review marks the rest 【请作者核对】.
+- At most two items in one sentence; a longer list goes on screen.
+- No target length. The film is as long as the document needs (two shipped ones ran 5½ and 6 minutes); `init --mode tech-review` leaves `brief.length` out.
+
+The picture is the document's diagrams, not illustrations: export them (SVG preferred; a Feishu/Lark whiteboard exports SVG), run `motion-use diagram boxes <file.svg> --into film.json --name <name>`, and animate on top with `M.diagram`, `M.viewAt`, `M.token`, `M.glow`, `M.dim`, `M.chapters` and `M.when` ([film.md](film.md#diagrams-and-chapters)). Animation adds what a still diagram cannot show — a message travelling an arrow, a deadline being computed, a stand-in move or a forfeit, a late message withdrawn and recomputed, a replay window, a counter when something is voided. A chapter without a diagram in the document gets one drawn in the same style (C4 containers: dark blue = the user's side, blue = our services, grey dashed = not used by this design).
+
+Workflow that works in one pass: export diagrams and their boxes → write SCRIPT.md chapter by chapter (what is said, which diagram, what the animation adds) → self-review → `script review --focus facts` with the document attached (`brief.sources`) → `--focus tone` with the colleague's voice → `script lint` → voiceover with the user's chosen voice profile → retime → stills per chapter → render. If the author finds speech recognition useless for the film, set `narrationCheck: {"enabled": false, "reason": "…"}`; release then records the check as disabled instead of refusing.
+
 ## How a script turns into a machine voice
 
 The usual cause is not a word choice. It is the process:
@@ -39,7 +75,7 @@ Line by line:
 
 | Rule | Instead of | Write |
 |---|---|---|
-| The first line is said while pointing at the picture: one thing, one thing happening | a rule, a number, a coined term | 「你看这辆车，轮子正好压在白线里面。」 |
+| (`feed-short`, `launch`) The first line is said while pointing at the picture: one thing, one thing happening | a rule, a number, a coined term | 「你看这辆车，轮子正好压在白线里面。」 |
 | Name a thing once, without a reveal | 「……，这叫有效停车。」「……，这叫连停奖励。」 again and again | the term the team uses, said in passing: 「连着七天都停对，再送五十分。」 |
 | Stop when the information stops | 「所以停得越规范，骑得越便宜。」 at the end of shot after shot | let the picture land it, or say the consequence as a fact once |
 | Two items in speech; the rest on screen | 「推荐区、普通区、禁停区」「同一辆车……；同一个账号……；照片重复……」 | two in speech, the full list as screen text (`【屏幕字：…】` in review rewrites) |
@@ -62,6 +98,21 @@ A script rewritten only to avoid the patterns above tends to grow new ones. In t
 | A conclusion stronger than the rule | 「停错就没积分了」 when it only halves them, 「全看自觉」 when photos are checked | say what the rule does: 「停错了积分减半」 |
 | Switching who "you" is | 「用户要做的是…」 then 「你停好拍一张」 then 「我们出接口」 | one name for the player throughout; "we" only for the team |
 
+Removing the short-video hook tends to produce the presenter's templates instead. `script lint` reports each one (high priority for `meeting-explainer`, `tech-review` and `course`, a warning elsewhere):
+
+| Rule | Example | Instead |
+|---|---|---|
+| `setup-question` | 「大家问得最多的是同一个问题：……怎么还能算对。」「为什么……？答案是……」 | say the answer as the first sentence |
+| `outline-preview` | 「我先把这件事讲清楚，再讲客户端要做什么」「接下来讲三部分」「最后总结一下」 | delete it; start with the first point |
+| `signpost` | 「这里有个细节要注意。」「这里有一个漏洞需要堵。」「发奖是这样走的。」 | delete the sentence; the next one is the content |
+| `count-frame` | 「三件事」「两处要小心：第一……第二……」 | drop the count; say the items as connected sentences |
+
+Same paragraph, outline-and-setup vs. direct:
+
+> 提纲 + 设问: 今天讲人机局。大家问得最多的是同一个问题：服务端基本不参与，名次怎么还能算对。我先把这件事讲清楚，再讲客户端要做什么。这里有个细节要注意。
+>
+> 直接讲: 人机局整局由客户端在本地算完；开局时服务端发种子，打完服务端用同一个种子重算，名次以重算为准。所以客户端要把每一步的输入原样记下来，打完一起上报。
+
 The test that catches both layers: read it aloud as the stated speaker to the stated audience. If a colleague would ask "why are you talking like that?", rewrite the line.
 
 Do not invent facts to sound specific. A missing number stays missing; a vivid example must be true (motion-use's script review keeps a list of new-fact candidates for this reason).
@@ -78,14 +129,21 @@ motion-use script review my-film --reviewer codex --transport command \
 motion-use script review my-film --reviewer gemini --focus facts --out my-film/reviews/03-facts.md
 ```
 
-`--focus both` (the default) runs both passes in one request and tags each issue 【事实】 or 【口语】.
+`--focus both` (the default) runs both passes in one request and tags each issue 【事实】 or 【口语】. `--focus tone` changes only the wording: facts, names and numbers are locked, each paragraph stays within ±15% of its length (it has to fit the shot), at most two spoken items per sentence and one rhetorical question, and the lint's written-register and filler words plus common marketing words (居然、严丝合缝、底气、瞬间…) are listed as banned. It returns the script paragraph by paragraph so you can compare and merge; paragraphs that drift beyond ±15% are listed as `length-drift` risks.
+
+The fact pass can only check what it is shown. `brief.facts` is a summary; when a detail in the script is not on it, the reviewer marks it 【请作者核对】 (check it), and only a contradiction is 【必须改】 (must change). Attach the source text with `brief.sources: ["material/doc.txt"]` (paths relative to the film) or `--facts-from <file>` (repeatable); each file is cut to 6000 characters, 24000 in total. With no facts and no sources the command warns that the fact pass can only check the script against itself.
+
+`--transport browser` sends with `chrome-use site <reviewer>/ask … --new true --timeout 400`, then reads the conversation back. "The prompt was not delivered" (no user message from this request; retrying is safe) and "delivered but no reply was captured" (do not resend; copy the reply from the conversation) are different errors. Either way the exact request is in `<out>.prompt.txt`: send it by hand and import the reply with `--response <file>` and a fresh `--out`.
 
 ## What the lint counts
 
 | Rule | Fires when |
 |---|---|
-| `opening-quantity` | the first sentence of the first narrated shot has a number or unit in its opening characters |
-| `opening-rule` | the first sentence is a rule (每…就, 只要…就, 一旦 / every time, whenever) |
+| `opening-quantity` | (`feed-short`, `launch`) the first sentence of the first narrated shot has a number or unit in its opening characters |
+| `opening-rule` | (`feed-short`, `launch`) the first sentence is a rule (每…就, 只要…就, 一旦 / every time, whenever) |
+| `opening-hook` | (`meeting-explainer`, `tech-review`, `course`) the first narrated shot asks a question |
+| `rhetorical-question` | (`meeting-explainer`, `tech-review`, `course`) two or more questions in the script |
+| `chapter-open` | (`tech-review`) a shot with `chapterStart` does not open by naming its chapter (「第二部分，整体架构。」 / "Part 2, Architecture.") |
 | `name-reveal` | 「这叫 / 叫做 / 这就是所谓」 ("this is called", "known as") appears twice or more |
 | `moral-tail` | two or more shots end on 「所以 / 这就是 / 总之」 ("so", "that's why", "in short") |
 | `definition-open` | two or more shots (or the first shot) open with 「这是…」 ("this is…") |
@@ -93,6 +151,10 @@ motion-use script review my-film --reviewer gemini --focus facts --out my-film/r
 | `semicolon-chain` | two or more semicolons in one shot's narration |
 | `written-register` | a written-register word from the table above |
 | `frame-open` | two or more shots open by announcing a count or a numbered item (「有两个条件」「第一样是」 / "there are three", "first,") |
+| `setup-question` | a line poses a question to answer it (「问得最多的是…问题：」, a question followed by 「答案是 / 原因是」 / "the question everyone asks") |
+| `outline-preview` | a line previews the outline (「我先讲…再…」「接下来讲」「最后总结一下」 / "first I'll…", "to sum up") |
+| `signpost` | a short sentence that only announces what follows (「这里有个细节要注意」「X 是这样走的」 / "here's how X works") |
+| `count-frame` | a line counts items before giving them (「三件事」「两处要小心：」, 「第一…第二…」 / "two things to watch", "first, … second") |
 | `filler` | two or more fillers that sound spoken but point at nothing (「这块」「记住…就行」「说白了」 / "basically", "just remember") |
 | `symmetric-pair` | two or more matched clause pairs (same opening, same length) |
 | `audience-drift` | the script says "you" twice or more and also names the role (玩家 / 用户 / player / user) twice or more |

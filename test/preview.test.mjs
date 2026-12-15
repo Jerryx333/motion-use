@@ -11,7 +11,7 @@ import { createPreview, inputStamp, previewPage, startPreview } from "../src/pre
 function fixture(t, music = "none") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mu-preview-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  initFilm({ lang: "en", format: "vertical,landscape" }, dir);
+  initFilm({ template: "story", lang: "en", format: "vertical,landscape" }, dir);
   const file = path.join(dir, "film.json");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   Object.assign(data, { voiceover: false, music });

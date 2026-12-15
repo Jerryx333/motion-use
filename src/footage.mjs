@@ -96,6 +96,8 @@ export function buildFootage(v, dir, fps, width) {
       v.file,
       "-vf",
       `fps=${fps / v.rate},scale=${Math.max(2, Math.round((v.width * scale) / 2) * 2)}:-2`,
+      "-frames:v",
+      String(Math.ceil(seconds * fps)),
       "-q:v",
       "3",
       "-start_number",

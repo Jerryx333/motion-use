@@ -210,12 +210,14 @@ export function exportHandoff(input, options = {}) {
       ]),
     ),
     music,
+    // A pitched clip (a playback rate, like a sampler) plays sourceLength seconds of the source in length.
     audio: film.tracks.map(({ file: source, ...track }) => ({
       ...track,
+      ...(track.pitch && track.pitch !== 1 ? { sourceLength: +(track.length * track.pitch).toFixed(6) } : {}),
       file: copied.get(source),
     })),
     videos: Object.fromEntries(
-      Object.entries(film.videos ?? {}).map(([k, { file: source, ...v }]) => [
+      Object.entries(film.videos ?? {}).map(([k, { file: source, speedMapFile: _map, ...v }]) => [
         k,
         { ...v, file: copied.get(source), ...(v.sequence ? {sequence:v.sequence.map((f)=>copied.get(f))}: {}) },
       ]),
@@ -229,7 +231,7 @@ export function exportHandoff(input, options = {}) {
   );
   write(
     "README.md",
-    `# ${film.name} — editing handoff\n\nThis is an editing-input package, not a release master or a native 剪映/CapCut draft.\n\n- timeline.json: shot boundaries, source audio placement, subtitle cues and keyword timing. Frame ranges are half-open.\n- subtitles/: editable SRT per language. Estimated cue flags remain in timeline.json. Empty SRT means no subtitle source was available.\n- project/: explicitly declared source files only; unrelated project files are excluded. External engine dependencies and private configuration are not automatically bundled.\n- media/: bundled inputs and any generated background score. Audio remains separate and is not the final normalized mix.\n- sources.json: source declarations plus byte hashes. A declaration is not a legal determination; needs-review entries require checking.\n\nFor an editable picture, render the same film with --no-captions; add --no-bgm for a version retaining narration and SFX. These switches suppress M.captions and background music, not custom text drawn by the composition or text baked into footage. Import that picture, the SRT and source audio into your editor; preserve the source time ranges in timeline.json. Do not add source tracks on top of an already mixed picture audio track.\n\nCode-drawn motion stays baked into the rendered picture. Editing its internal animation requires the source code. Render variants have distinct filenames. Re-render variants after any timeline change.\n\nCheck exported bytes: motion-use handoff . --check --out <this-directory>\n\nSharing this package also shares its declared inputs; review their distribution terms before sharing.\n`,
+    `# ${film.name} — editing handoff\n\nThis is an editing-input package, not a release master or a native 剪映/CapCut draft.\n\n- timeline.json: shot boundaries, source audio placement, subtitle cues and keyword timing. Frame ranges are half-open.\n- subtitles/: editable SRT per language. Estimated cue flags remain in timeline.json. Empty SRT means no subtitle source was available.\n- project/: explicitly declared source files only; unrelated project files are excluded. External engine dependencies and private configuration are not automatically bundled.\n- media/: bundled inputs and any generated background score. Audio remains separate and is not the final normalized mix.\n- sources.json: source declarations plus byte hashes. A declaration is not a legal determination; needs-review entries require checking.\n\nFor an editable picture, render the same film with --no-captions; add --no-bgm for a version retaining narration and SFX. These switches suppress M.captions and background music, not custom text drawn by the composition or text baked into footage. Import that picture, the SRT and source audio into your editor; preserve the source time ranges in timeline.json. An audio entry with a pitch is played as a rate change (pitch and speed together): it covers offset..offset+sourceLength of its file in length seconds. Do not add source tracks on top of an already mixed picture audio track.\n\nCode-drawn motion stays baked into the rendered picture. Editing its internal animation requires the source code. Render variants have distinct filenames. Re-render variants after any timeline change.\n\nCheck exported bytes: motion-use handoff . --check --out <this-directory>\n\nSharing this package also shares its declared inputs; review their distribution terms before sharing.\n`,
     "instructions",
   );
   // Keep bundled-input licence information alongside the files it describes.

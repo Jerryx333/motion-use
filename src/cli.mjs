@@ -9,6 +9,7 @@ import { checkTeachingFile } from "./teaching.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -35,15 +36,18 @@ import {
 } from "./build.mjs";
 import { missingGlyphs } from "./fonts.mjs";
 import { hyperframesBin, runHyperframes } from "./hf.mjs";
+import { exportAlpha, backdrop, measureAlpha, edgeFrames, OUTPUTS } from "./alpha.mjs";
 import { maybeNotify, upgrade } from "./update.mjs";
 import {
   edgeAvailable,
   edgeGenerated,
   generateVoiceover,
-  pickEngine,
+  ENGINES as VO_ENGINE_NAMES,
 } from "./voiceover.mjs";
+import { PROVIDERS, PROVIDER_NAMES, PREVIEW_NOTE, chooseEngine, configureHint, credentialsFor, discoverProviders, getProfile, listProfiles, readUserConfig, removeProfile, saveProfile, useProfile, userConfigPath, validateProvider, writeUserVoice } from "./tts-providers.mjs";
 import {
   FILM_FORMATS,
+  filmFormatSize,
   buildFilm,
   checkFilm,
   initFilm,
@@ -57,13 +61,15 @@ import { auditionVoices } from "./voice-audition.mjs";
 import { generateFilmNarration } from "./film-voiceover.mjs";
 import { composeMusic, evaluateScore, isStarterScore, INSTALL_HINT } from "./compose.mjs";
 import { recordRelease } from "./music-index.mjs";
+import { musicPlan, addTrack, auditionMusic, chooseMusic, readMusicSources, duckProblems, writeMusicPreference, isExplainer } from "./music-library.mjs";
 import { loadInstruments, packDir, packInstalled, PACK_VERSION } from "./sampler.mjs";
 import { breakdownVideo } from "./breakdown.mjs";
 import { audioText } from "./breakdown-audio.mjs";
 import { fetchReference } from "./reference.mjs";
 import { analyzeBeats, decodeMono, alignDrop } from "./beats.mjs";
-import { compareVideos } from "./compare.mjs";
+import { compareVideos, compareVideoClip } from "./compare.mjs";
 import { measureMotion, gradeMotion } from "./motion-check.mjs";
+import { svgBoxesFile } from "./diagram.mjs";
 import { checkNarration, describeNarration, narrationItems, resolveNarrationCheckConfig, writeNarrationReview } from "./narration-check.mjs";
 import { probeText, describeText, probeCanvas, describeCanvas } from "./text-probe.mjs";
 import { createSnapshot, findSnapshot, restoreSnapshot } from "./snapshot.mjs";
@@ -78,7 +84,9 @@ import { addReview, listReview, updateReview, writeFrameReviewPage } from "./rev
 import { concatParts } from "./concat.mjs";
 import { exportGeo } from "./geo.mjs";
 import { retimeFilm } from "./retime.mjs";
+import { speedFootage, parseSpeedRange, anchorFrames } from "./footage-speed.mjs";
 import { exportHandoff, checkHandoff } from "./handoff.mjs";
+import { capturePage, pageKeyTimes, parsePresses } from "./capture.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VERSION = JSON.parse(
@@ -100,8 +108,13 @@ Usage: motion-use <command> [options]
                       add --input <comment.json>, or --frame --at --note [--x --y --object]
                       done --revision <current> --frame <new.png> --note; addressed is not approval
   list                List projects under ~/motion-use (override: MOTION_USE_PROJECTS)
-  init [name|path]    Start a directed film (film.json + composition/draw.js + DIRECTOR.md); fill the brief
-                      fields up front: --subject --purpose --audience --tone --palette --length (seconds)
+  init [name|path]    Start a film: film.json + composition/draw.js, nothing else (--template minimal, the default)
+                      --template fx: a transparent effect asset (1.5 s, vertical, no background; render --alpha)
+                      --template story: a narrated, scored film with DIRECTOR.md, SCRIPT.md, SOURCES.md and a brief:
+                      --subject --purpose --audience --tone --palette --length (seconds)
+                      --setting feed-short|launch|meeting-explainer|tech-review|course (where it is heard; opening rules) --speaker
+                      --voice-profile <name>|none (default: the user's default voice profile, referenced in film.json)
+                      --mode tech-review: a design-document walkthrough in numbered chapters on the document's own diagrams
                       --mode tutorial generates screenshot steps; --mode template keeps the scene-template workflow; --style/--story also select it
   script lint [film|SCRIPT.md]  Spoken-copy fingerprints (name reveals, moral tails, spoken lists, written
                       register, a rule or number as the first line) in the SCRIPT.md shot table and in film.json,
@@ -110,16 +123,27 @@ Usage: motion-use <command> [options]
                       Chinese copy also goes through stop-slop (1.2.0+, on PATH or MOTION_USE_STOP_SLOP) when installed
   script review <film> --reviewer gemini|chatgpt|claude [--transport browser|api --model <id>]
                       --transport command --command '["codex","exec","-"]' sends the prompt on stdin
-                      --focus voice|facts|both (default both: two separate passes in one report)
+                      --focus voice|facts|both|tone (default both; tone: wording only, facts and paragraph lengths locked)
+                      --facts-from <file> (repeatable) attaches source excerpts so the fact pass can check
+                      details missing from brief.facts; brief.sources does the same from the film
                       --plan writes the request only; --response <json> imports a saved review
   redact <image> --box x,y,w,h [--box ...] --out <new.png>  Blur private screenshot regions
   validate [brief]    Check a brief: fields, files, voiceover lengths, characters the fonts cannot draw
-  voiceover [brief]   Speak each scene's "narration" into voiceover/<lang>/<scene-id>.mp3 (--engine azure|edge|command)
+  voiceover [brief]   Speak each scene's "narration" into voiceover/<lang>/<scene-id>.mp3 (--engine azure|elevenlabs|minimax|openai|edge|command)
+  voiceover providers  List the voice services configured on this machine (env, keychain, user config) and verify each key
+  voiceover use <provider> --voice <id> [--lang zh] [--model m]  Remember the voice service and voice for every project
   voiceover audition <plan.json> --out <fresh-dir>  Compare same-script samples; listening remains UNREVIEWED
+  voice list|show [name]  Named voice profiles at user level (* = default; show verifies the key)
+  voice set <name> --provider <p> --voice <id> [--lang zh] [--model m] [--rate +12%] [--instructions …]
+                      [--stability 0.5] [--similarity 0.8] (elevenlabs) [--key-env NAME | --key-keychain SERVICE]
+                      [--default]  The key itself is never stored
+  voice save <audition-dir> <candidate-id> --name <n>  Keep an audition pick as a profile (becomes the default)
+  voice use <name> | voice remove <name>  Choose the default profile every project speaks with
   voiceover check     Transcribe every narration clip (whisper via uv) and compare it with its script:
                       catches misread acronyms ("AI" as "A-A-I") and polyphones (重试 heard as 重视)
   still [brief]       Render keyframes as PNGs plus a contact sheet (--at 1.5,4 for exact seconds, --shot id,
                       --beats 1 one frame per beat (4: per bar), --guides tints what platform UI covers in portrait feeds,
+                      --anchors captures the frames either side of each narration anchor,
                       --onion 1.2-2 stacks 8 evenly spaced frames of that range into one PNG to judge spacing)
   preview <project>   Review a film in the browser before rendering (no MP4 or frame capture)
                       --lang L --format F --port N (default: random) --no-open
@@ -127,6 +151,11 @@ Usage: motion-use <command> [options]
                       (--from 6 --to 10: a quick silent preview of that range of a film)
                       --release: high quality, then platform masters + release-manifest.json in out/release/
                       --snapshot <id|manifest>: render exactly the inputs an earlier render used
+                      --alpha: a silent transparent effect asset in out/alpha/<id>/: PNG frames, sprite
+                      sheets + JSON, WebM (VP9 alpha), MOV (ProRes 4444), GIF preview, preview.png;
+                      cropped to what was drawn (--no-trim keeps the canvas), --scale 0.5 shrinks it (--scale fit:
+                      the largest that fits one sheet; --sheet-max 8192), --outputs sheet,webm skips the rest,
+                      --preview-frames 16
   verify <mp4>       Decode and measure a delivered video: frames, audio, motion lights (--gate fails on red,
                       --loop checks the last frame leads into the first, --manifest <json> proves the file
                       is the current release master)
@@ -139,15 +168,42 @@ Usage: motion-use <command> [options]
                       music line that puts film second 0 on a downbeat (--from/--to: analyse a range)
                       --drop-at <seconds> aligns the drop to film time and lists film bar lines (up to 64)
   compare <a> <b>     Put frames of two videos side by side (--times 1.5,4 --out compare.png)
+                      --video: one MP4 with both playing side by side at once (--out compare.mp4)
+                      --title "…" --labels A,B (default: file names) --from 0,2.5 --speed 1,1.5 (one value: both sides)
+                      --duration s (default: the longer side; the shorter holds its last frame)
+                      --width 640 (per side) --fps 30 --audio none|a|b (default none; follows that side's speed)
+  capture <url|html> --out <dir> --duration <s>  Record a web page (canvas, WebGL, CSS animation) and its
+                      WebAudio into capture.mp4 + audio.wav on one virtual clock, frame by frame, headless
+                      (--fps 30, --width 1920 --height 1080, --press a@0.5 (repeatable; default second 0),
+                      --page-key ArrowRight --page-every 8, --wait 2 real seconds before second 0, --gpu)
   catalog [styles|shots] [id]   List original style/shot cards; --out <fresh-dir> writes a live preview gallery
   catalog recommend --product-type <type> --material <type>  Explain selection candidates, not quality scores
   study <id> <dir>    Create a renderable 6-second study from a catalog card (illustrative, intentionally silent)
   concat <parts.json> Join matching rendered parts, normalize the complete mix, check joins; --release makes a master
+  diagram boxes <file.svg> [--into film.json --name <asset>] [--out boxes.json]
+                      Read a diagram exported as SVG (Feishu/Lark whiteboard, draw.io, Figma …): every box's
+                      {x,y,w,h,label} by id or by its text label, and arrows with ids as paths; --into writes
+                      data.diagrams.<name> and assets.<name> into film.json for M.diagram / M.glow / M.token
   geo <json|world|china-provinces> Project/simplify map data (--out <new.json>); builtins include provenance
+  footage speed <recording> --out <new.mp4>  Speed a long recording up by its motion: still spans --still 3,
+                      moving spans --motion 2, --span 120-150:1.2 keeps a span at its own speed (repeatable),
+                      spans under --min-segment 1.5 s merge into a neighbour; sound keeps its pitch (atempo).
+                      Writes <new>.speed.json: source second → output second, for videos.<name>.speedMap
+                      (--noise -60dB / --freeze 0.5: freezedetect thresholds; --mark name=226 names a source second)
   retime [film]       Propose shot windows from actual narration; fresh numbered JSON each run (--out refuses conflicts)
                       --keep-captions shifts cues contained in one shot; --scale-timing records authoredDuration
   music [film]        Play the film's own score (composition/score.js) into a WAV without rendering picture:
                       why, key, tempo, instruments, notes per shot and score warnings (--lang, --out file.wav)
+  music plan [film]   Licensed-track search plan for the film's setting: styles, queries, licence checks
+                      (--setting overrides; explainer films default to a licensed track, not the score)
+  music add <file> --url <detail-page> --author <name> --license <licence> [--title t] [film]
+                      Copy a downloaded track into assets/music, hash it and record it in SOURCES.md
+  music audition [film] <track>... --out <fresh-dir> [--seconds 40] [--narration <audio>]
+                      The film's own narration mixed over each candidate (ducked as the film will be:
+                      music.volume and music.duck; --duck-mode sentence|signal, --duck-to=<dB>,
+                      --duck-attack <s>, --duck-release <s> try other ducking; choose writes it into film.json)
+  music choose <audition-dir> <id> [film] [--remember]  Write the picked track into film.json music
+  music prefer [--style s] [--track none]  Remember a preferred style at user level (music plan lists it first)
   instruments [list|install]  The recorded instrument pack the scores play (CC0); install fetches it
                       (--from <tarball> installs a local copy)
   handoff [film]      Export declared sources, separate audio, SRT, shot timeline and provenance hashes
@@ -192,6 +248,76 @@ Options for still/render:
 
 project defaults to ./film.json, otherwise ./brief.json. Docs: references/film.md`;
 
+// motion-use diagram boxes <file.svg> [--into film.json --name <asset>] [--out boxes.json]
+async function diagramCmd(o, [sub, file, ...extra]) {
+  if (sub !== "boxes" || !file || extra.length) return fail("diagram boxes <file.svg> [--into film.json [--name <asset>]] [--out boxes.json]", o.json);
+  let result;
+  try { result = svgBoxesFile(file); } catch (e) { return fail(`${file}: ${e.message}`, o.json); }
+  const count = Object.keys(result.boxes).length, arrows = Object.keys(result.paths).length;
+  if (o.out) {
+    if (fs.existsSync(o.out)) return fail(`${o.out} already exists; choose a fresh --out`, o.json);
+    fs.writeFileSync(o.out, JSON.stringify(result, null, 2) + "\n");
+  }
+  let into = null;
+  if (o.into) {
+    // Merge into film.json: data.diagrams.<name> = boxes and paths; assets.<name> = the file.
+    const filmFile = path.resolve(o.into), base = path.dirname(filmFile);
+    let data;
+    try { data = JSON.parse(fs.readFileSync(filmFile, "utf8")); } catch (e) { return fail(`--into ${o.into}: ${e.message}`, o.json); }
+    const name = o.name ?? path.basename(file).replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+    if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return fail("--name: a lowercase asset name", o.json);
+    const rel = path.relative(base, path.resolve(file)).split(path.sep).join("/");
+    if (rel.startsWith("..")) return fail(`${file} is outside the project of ${o.into}; copy it into assets/ first`, o.json);
+    data.assets = { ...(data.assets ?? {}), [name]: data.assets?.[name] ?? rel };
+    data.data = { ...(data.data ?? {}), diagrams: { ...(data.data?.diagrams ?? {}), [name]: { file: rel, ...result } } };
+    fs.writeFileSync(filmFile, JSON.stringify(data, null, 2) + "\n");
+    into = { film: filmFile, name };
+  }
+  if (o.json) console.log(JSON.stringify({ ok: true, ...result, ...(o.out ? { out: path.resolve(o.out) } : {}), ...(into ? { into } : {}) }, null, 2));
+  else if (!o.out && !into) console.log(JSON.stringify(result, null, 2));
+  else console.log(`${count} box(es), ${arrows} path(s)${o.out ? ` → ${o.out}` : ""}${into ? ` → ${into.film} data.diagrams.${into.name}` : ""}`);
+  if (!count) console.error("warning: no boxes found; shapes need an id or a text label inside them");
+  return 0;
+}
+
+// motion-use capture <url|file.html> --out <dir> --duration <s> [--press a@0.5] [--page-key ArrowRight --page-every 8]
+async function captureCmd(o, [target, ...extra]) {
+  const usage = "capture <url|file.html> --out <dir> --duration <seconds> [--fps 30] [--width 1920 --height 1080] [--press a@0.5] [--page-key ArrowRight --page-every 8] [--wait 2]";
+  if (!target || extra.length || !o.out || o.duration === undefined) return fail(usage, o.json);
+  const num = (v, name, min, max, int) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < min || n > max || (int && !Number.isInteger(n))) throw new Error(`--${name} takes ${int ? "a whole number" : "a number"} from ${min} to ${max}`);
+    return n;
+  };
+  let opts;
+  try {
+    const duration = num(o.duration, "duration", 0.001, 3600);
+    const presses = parsePresses(o.press ?? []);
+    if ((o["page-key"] === undefined) !== (o["page-every"] === undefined)) throw new Error("--page-key and --page-every go together, like --page-key ArrowRight --page-every 8");
+    if (o["page-key"] !== undefined) presses.push(...pageKeyTimes(parsePresses([o["page-key"]])[0].key, num(o["page-every"], "page-every", 0.01, 3600), duration));
+    opts = {
+      duration, presses, gpu: Boolean(o.gpu),
+      fps: o.fps === undefined ? undefined : num(o.fps, "fps", 1, 120, true),
+      width: o.width === undefined ? undefined : num(o.width, "width", 16, 7680, true),
+      height: o.height === undefined ? undefined : num(o.height, "height", 16, 4320, true),
+      wait: o.wait === undefined ? 0 : num(o.wait, "wait", 0, 600),
+      onFrame: (n, total) => { if (n === total || n % 30 === 0) o._progress?.("capture", "frame", { frames: n, total }); },
+    };
+  } catch (e) { return fail(e.message, o.json); }
+  o._progress?.("capture", "start");
+  const r = await capturePage(target, path.resolve(o.out), opts);
+  o._progress?.("capture", "finish");
+  if (o.json) console.log(JSON.stringify(r, null, 2));
+  else {
+    console.log(r.files.video);
+    console.log(r.files.audio);
+    console.log(`${r.frames.measured}/${r.frames.expected} frames at ${r.fps} fps, ${r.width}x${r.height}, ${r.video_s}s picture, ${r.audio.seconds}s sound (${r.audio.silent ? "silent" : `first sound at ${r.audio.first_sound_s}s, peak ${r.audio.peak_db} dBFS`}); picture and sound share one clock (≤ ${r.alignment.max_error_s}s)`);
+    if (r.audio.contexts.length === 0) console.error("note: the page made no AudioContext; audio.wav is silence");
+    for (const e of r.page_errors) console.error(`page error: ${e.split("\n")[0]}`);
+  }
+  return 0;
+}
+
 const fail = (msg, json) => {
   if (json) console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
   else console.error(`motion-use: ${msg}`);
@@ -219,6 +345,7 @@ export async function main(argv) {
     review: reviewCmd,
     validate,
     voiceover,
+    voice: voiceCmd,
     still,
     preview,
     render,
@@ -227,13 +354,16 @@ export async function main(argv) {
     reference,
     beats,
     compare,
+    capture: captureCmd,
     catalog: catalogCmd,
     study: studyCmd,
     handoff: handoffCmd,
     retime: retimeCmd,
+    footage: footageCmd,
     music: musicCmd,
     instruments: instrumentsCmd,
     geo: geoCmd,
+    diagram: diagramCmd,
     concat: concatCmd,
     doctor,
     upgrade: upgradeCmd,
@@ -253,9 +383,36 @@ export async function main(argv) {
         reviewer: { type: "string" },
         transport: { type: "string" },
         focus: { type: "string" },
+        setting: { type: "string" },
+        speaker: { type: "string" },
+        "facts-from": { type: "string", multiple: true },
         film: { type: "boolean" },
+        into: { type: "string" },
         command: { type: "string" },
         model: { type: "string" },
+        voice: { type: "string" },
+        provider: { type: "string" },
+        rate: { type: "string" },
+        instructions: { type: "string" },
+        stability: { type: "string" },
+        similarity: { type: "string" },
+        "key-env": { type: "string" },
+        url: { type: "string" },
+        author: { type: "string" },
+        license: { type: "string" },
+        title: { type: "string" },
+        track: { type: "string" },
+        narration: { type: "string" },
+        seconds: { type: "string" },
+        "duck-mode": { type: "string" },
+        "duck-to": { type: "string" },
+        "duck-attack": { type: "string" },
+        "duck-release": { type: "string" },
+        remember: { type: "boolean" },
+        "key-keychain": { type: "string" },
+        default: { type: "boolean" },
+        "voice-profile": { type: "string" },
+        offline: { type: "boolean" },
         response: { type: "string" },
         box: { type: "string", multiple: true },
         sigma: { type: "string" },
@@ -317,6 +474,7 @@ export async function main(argv) {
         gpu: { type: "boolean" },
         loop: { type: "boolean" },
         beats: { type: "string" },
+        anchors: { type: "boolean" },
         onion: { type: "string" },
         release: { type: "boolean" },
         snapshot: { type: "string" },
@@ -331,6 +489,13 @@ export async function main(argv) {
         "scale-timing": { type: "boolean" },
         "no-captions": { type: "boolean" },
         "no-bgm": { type: "boolean" },
+        alpha: { type: "boolean" },
+        template: { type: "string" },
+        "preview-frames": { type: "string" },
+        outputs: { type: "string" },
+        "sheet-max": { type: "string" },
+        scale: { type: "string" },
+        "no-trim": { type: "boolean" },
         "word-timing": { type: "boolean" },
         "no-video": { type: "boolean" },
         workers: { type: "string" },
@@ -341,6 +506,23 @@ export async function main(argv) {
         simplify: { type: "string" },
         object: { type: "string" },
         "id-field": { type: "string" },
+        video: { type: "boolean" },
+        labels: { type: "string" },
+        speed: { type: "string" },
+        duration: { type: "string" },
+        audio: { type: "string" },
+        fps: { type: "string" },
+        press: { type: "string", multiple: true },
+        "page-key": { type: "string" },
+        "page-every": { type: "string" },
+        wait: { type: "string" },
+        still: { type: "string" },
+        motion: { type: "string" },
+        noise: { type: "string" },
+        freeze: { type: "string" },
+        "min-segment": { type: "string" },
+        span: { type: "string", multiple: true },
+        mark: { type: "string", multiple: true },
       },
     });
   } catch (e) {
@@ -356,7 +538,9 @@ export async function main(argv) {
   let unlock;
   let journalFile = args.values.journal ?? process.env.MOTION_USE_JOURNAL_FILE;
   if (!journalFile && !(cmd === "voiceover" && args.positionals[0] === "audition") && ["render", "still", "voiceover", "retime", "music", "validate", "teaching"].includes(cmd)) {
-    const projectArg = cmd === "voiceover" && args.positionals[0] === "check" ? args.positionals[1] : args.positionals[0];
+    const projectArg = cmd === "voiceover" && args.positionals[0] === "check" ? args.positionals[1]
+      : cmd === "music" && ["plan", "prefer", "add", "audition", "choose"].includes(args.positionals[0]) ? "."
+      : args.positionals[0];
     const project = resolveProject(projectArg);
     if (fs.existsSync(project)) journalFile = path.join(path.dirname(project), ".motion-use", "events.jsonl");
   }
@@ -433,19 +617,30 @@ const STORIES = [
 async function init(o, [input]) {
   const dir = projectTarget(input ?? o.name ?? "film");
   if (!o.name && input && !input.includes("/") && !input.includes("\\") && input !== "." && input !== "..") o.name=input;
-  if (o.mode && !["film", "template", "tutorial"].includes(o.mode))
-    return fail("--mode must be film, tutorial or template", o.json);
-  if (["film", "tutorial"].includes(o.mode) || (!o.mode && !o.story && !o.style)) {
+  if (o.mode && !["film", "template", "tutorial", "tech-review"].includes(o.mode))
+    return fail("--mode must be film, tutorial, tech-review or template", o.json);
+  if (["film", "tutorial", "tech-review"].includes(o.mode) || (!o.mode && !o.story && !o.style)) {
     if (o.story || o.style)
       return fail(
         "--story/--style select templates; omit them for a film",
         o.json,
       );
-    const result = initFilm(o, dir);
+    if (o["voice-profile"] !== undefined) {
+      o.voiceProfile = o["voice-profile"] === "none" ? null : o["voice-profile"];
+      if (o.voiceProfile) try { getProfile(o.voiceProfile); } catch (e) { return fail(e.message, o.json); }
+    }
+    let result;
+    try {
+      result = initFilm(o, dir);
+    } catch (e) {
+      return fail(e.message, o.json);
+    }
     if (o.json) console.log(JSON.stringify(result, null, 2));
     else
       console.log(
-        `wrote ${result.film}\nnext: review SCRIPT.md and SOURCES.md, then edit DIRECTOR.md, film.json and composition/draw.js; motion-use still ${result.film} --allow-code`,
+        result.template
+          ? `wrote ${result.film}\nnext: draw in ${result.composition}; motion-use still ${result.film}${result.template === "fx" ? " --alpha" : ""} --allow-code`
+          : `wrote ${result.film}\nnext: review SCRIPT.md and SOURCES.md, then edit DIRECTOR.md, film.json and composition/draw.js; motion-use still ${result.film} --allow-code`,
       );
     return 0;
   }
@@ -654,10 +849,14 @@ function printReport(r) {
 }
 
 async function validate(o, [briefPath]) {
-  const { ok, report } = check(briefPath, o);
-  if (o.json) console.log(JSON.stringify({ ok, ...report }, null, 2));
+  const { ok, report, film } = check(briefPath, o);
+  // Anchored narration lines: where each one lands per language and how far it was pushed.
+  const schedule = film?.narrationSchedule ?? [];
+  if (o.json) console.log(JSON.stringify({ ok, ...report, ...(schedule.length ? { narration_schedule: schedule } : {}) }, null, 2));
   else {
     printReport(report);
+    for (const r of schedule)
+      console.log(`narration ${r.lang}/${r.id}: anchor ${r.anchor.toFixed(3)}s → ${r.start.toFixed(3)}–${r.end.toFixed(3)}s${r.pushed > 0.05 ? ` (pushed ${r.pushed.toFixed(3)}s)` : ""}${r.overflow ? ` (${r.overflow.toFixed(3)}s past the film)` : ""}`);
     console.log(ok ? "brief OK" : `${report.errors.length} error(s)`);
   }
   return ok ? 0 : 1;
@@ -712,7 +911,7 @@ async function each(briefPath, o, fn) {
       const id = `${c.brief.name}-${l}-${f}${o["no-captions"] ? "-no-captions" : ""}${o["no-bgm"] ? "-no-bgm" : ""}`;
       o._progress?.("build", "start", { lang: l, format: f });
       const proj = c.film
-        ? await buildFilm(c.film, l, f, path.join(out, ".build", id), { range: o.range, guides: Boolean(o.guides) && !o._render, noCaptions: Boolean(o["no-captions"]), noBgm: Boolean(o["no-bgm"]), progress: o._progress })
+        ? await buildFilm(c.film, l, f, path.join(out, ".build", id), { range: o.range, guides: Boolean(o.guides) && !o._render, noCaptions: Boolean(o["no-captions"]), noBgm: Boolean(o["no-bgm"]), alpha: Boolean(o.alpha), progress: o._progress })
         : await buildProject(c.brief, l, f, path.join(out, ".build", id));
       if (!c.film) {
         proj.narrationTracks = proj.scenes
@@ -776,6 +975,7 @@ function commitOutput(out, tmp, file) {
 
 async function render(o, [briefPath]) {
   o._render = true; // --guides is a review overlay for stills; it never reaches a delivered MP4
+  if (o.alpha) return renderAlpha(o, briefPath);
   if (o.snapshot) {
     // Re-render exactly what an earlier render used, even after narration or film changed.
     if (!isFilm(briefPath)) return fail("--snapshot re-renders an authored film", o.json);
@@ -799,10 +999,20 @@ async function render(o, [briefPath]) {
     if (o.from !== undefined || o.to !== undefined) return fail("--release renders the whole film; drop --from/--to", o.json);
     if (isFilm(briefPath)) {
       const m = JSON.parse(fs.readFileSync(resolveProject(briefPath), "utf8")).music;
-      if (m === "builtin" || (m && typeof m === "object" && m.builtin !== undefined && !m.why))
-        return fail('--release: the music is a built-in bed that every film of this mood shares. Write composition/score.js for this film ("music": {"score": "composition/score.js"}), or record why the bed is right in music.why', o.json);
+      // Taste notes, not gates: the author's agent decides; --gate turns them into refusals.
+      const note = (msg) => (o.gate ? fail(msg, o.json) : (o.json || console.error(`warning: ${msg}`), null));
+      if (m === "builtin" || (m && typeof m === "object" && m.builtin !== undefined && !m.why)) {
+        const r = note('--release: the music is a built-in bed that every film of this mood shares. Write composition/score.js for this film ("music": {"score": "composition/score.js"}), or record why the bed is right in music.why');
+        if (r !== null) return r;
+      }
+      const setting = JSON.parse(fs.readFileSync(resolveProject(briefPath), "utf8")).brief?.setting;
+      if (isExplainer(setting) && (m === "none" || m === undefined || ((m?.score || m?.builtin) && !m.why)))
+        console.error(`warning: [high] --release: a ${setting} film is narrated end to end; ${m === "none" || m === undefined ? "it has no music bed" : "its music is synthesized"}. Deliver a licensed track (motion-use music plan / add / audition / choose) or record why in music.why`);
       if (m?.score && fs.existsSync(path.resolve(path.dirname(resolveProject(briefPath)), m.score)) && isStarterScore(path.resolve(path.dirname(resolveProject(briefPath)), m.score)))
-        return fail("--release: composition/score.js is still the starter score every new film begins with; write this film's own music first", o.json);
+      {
+        const r = note("--release: composition/score.js is still the starter score every new film begins with; write this film's own music first");
+        if (r !== null) return r;
+      }
     }
   }
   const QUALITY = { draft: "draft", standard: "looks", high: "delivery" };
@@ -833,8 +1043,8 @@ async function render(o, [briefPath]) {
     o.range = { from, to };
   }
   if (isFilm(briefPath)) {
-    if (o.engine && !["edge", "azure", "command"].includes(o.engine))
-      return fail("--engine must be azure, edge or command", o.json);
+    if (o.engine && !VO_ENGINE_NAMES.includes(o.engine))
+      return fail(`--engine must be one of: ${VO_ENGINE_NAMES.join(", ")}`, o.json);
     if (!o["allow-code"])
       return fail(
         "this film executes authored drawing code; pass --allow-code only for a project you wrote or trust",
@@ -917,8 +1127,8 @@ async function render(o, [briefPath]) {
           printReport({ errors: checked.errors, warnings: [], timelines: [] });
         return 1;
       }
-      if (o.engine && !["azure", "edge", "command"].includes(o.engine))
-        return fail("--engine must be azure, edge or command", o.json);
+      if (o.engine && !VO_ENGINE_NAMES.includes(o.engine))
+        return fail(`--engine must be one of: ${VO_ENGINE_NAMES.join(", ")}`, o.json);
       const generated = await generateVoiceover(checked.brief, {
         langs: list(o.lang) ?? checked.brief.languages,
         engine: o.engine,
@@ -949,16 +1159,16 @@ async function render(o, [briefPath]) {
     const rejectNarration = error => printOperational(o, {ok:false,error,narration_check:{status:narrationCheck.status,config:narrationCheck.config,review_html:narrationCheck.review_html}});
     const quiet = narrationCheck.skipped && !narrationCheck.lines.length && narrationCheck.skipped.startsWith("no generated");
     if (!o.json && !quiet) for (const line of describeNarration(narrationCheck)) console.error(`warning: ${line}`);
-    if ((o.gate || o.release) && narrationCheck.status === "FAIL")
+    if (o.gate && narrationCheck.status === "FAIL")
       return rejectNarration(`narration check flagged ${narrationCheck.lines.filter((l) => l.flagged).length} line(s); listen and fix the voice or record an exact narrationReviews entry`);
-    if ((o.release || o.gate) && narrationCheck.required && ["SKIPPED", "UNREVIEWED"].includes(narrationCheck.status) && !narrationCheck.waiver)
+    if (o.gate && narrationCheck.required && ["SKIPPED", "UNREVIEWED"].includes(narrationCheck.status) && !narrationCheck.waiver)
       return rejectNarration(`narration check ${narrationCheck.status}: ${narrationCheck.skipped ?? "incomplete transcription"}; restore ASR or pass --allow-asr-skip with a reviewable reason`);
   }
   // Bind teaching evidence after speech generation, so new audio cannot leave an old
   // author-state binding looking current. This remains separate from pixel review.
   if (isFilm(briefPath)) {
     o._teaching = await checkTeachingFile(resolveProject(briefPath), { samplesFile: o.states });
-    if ((o.release || o.gate) && ["FAIL", "UNREVIEWED"].includes(o._teaching.status) && o._teaching.assertions?.length)
+    if (o.gate && ["FAIL", "UNREVIEWED"].includes(o._teaching.status) && o._teaching.assertions?.length)
       return printOperational(o, {ok:false,error:"teaching assertions require complete passing author-state samples; inspect teaching --plan and teaching --states",teaching:o._teaching});
   }
   // Snapshot: the exact inputs of this render, so the cut can be rebuilt later.
@@ -994,7 +1204,7 @@ async function render(o, [briefPath]) {
         : edgeGenerated(brief, proj.lang);
       if (edgeFiles.length && !o.json)
         console.error(
-          `motion-use: ${id} uses ${edgeFiles.length} voiceover file(s) made with edge-tts: preview quality, and whether they may be published is not established. For a public video, regenerate with --engine azure.`,
+          `motion-use: ${id} uses ${edgeFiles.length} voiceover file(s) made with edge-tts: preview quality, and whether they may be published is not established. ${PREVIEW_NOTE}. For a public video, regenerate with a configured provider (motion-use voiceover providers).`,
         );
       if (proj.range) {
         const { from, to } = proj.range,
@@ -1130,7 +1340,8 @@ async function render(o, [briefPath]) {
         loop: Boolean(proj.film && brief.loop),
         // Authored films are gated on slideshow pacing, empty frames and blue-purple palettes.
         motionCheck: {
-          gate: Boolean(proj.film && (q !== "draft" || o.release || o.gate)),
+          // Motion lights are a report; only --gate makes a red light refuse the render.
+          gate: Boolean(proj.film && o.gate),
           cuts: proj.film
             ? brief.shots.filter((s) => s.cut).map((s) => s.start)
             : proj.scenes.slice(1).map((s) => s.start),
@@ -1367,6 +1578,63 @@ function makeRelease({ out, proj, id, file, cover, seconds, force, renderer, log
 
 const mb = (b) => `${(b / 1e6).toFixed(1)} MB`;
 const hfWorkers = (o) => (o.workers ? ["--workers", o.workers] : []);
+
+/**
+ * render --alpha: a silent transparent effect asset per language and format (no background, no
+ * sound, no MP4 checks): RGBA frames from Chrome, cropped to what was drawn, in out/alpha/<id>/.
+ */
+async function renderAlpha(o, briefPath) {
+  const drop = ["release", "max-size", "target", "from", "to", "snapshot", "no-captions", "no-bgm"].filter((k) => o[k] !== undefined && o[k] !== false);
+  if (drop.length) return fail(`--alpha makes a silent transparent asset; drop ${drop.map((k) => `--${k}`).join(", ")}`, o.json);
+  if (!isFilm(briefPath)) return fail("--alpha renders an authored film (film.json)", o.json);
+  const scale = o.scale === undefined ? 1 : o.scale === "fit" ? "fit" : Number(o.scale);
+  if (scale !== "fit" && !(scale > 0 && scale <= 1)) return fail("--scale takes a factor above 0 and at most 1 (e.g. 0.5), or fit (the largest that puts every frame on one sprite sheet)", o.json);
+  const outputs = o.outputs === undefined ? OUTPUTS : list(o.outputs);
+  if (outputs.some((x) => !OUTPUTS.includes(x))) return fail(`--outputs: any of ${OUTPUTS.join(", ")} (frames are always written)`, o.json);
+  const sheetMax = o["sheet-max"] === undefined ? undefined : Number(o["sheet-max"]);
+  if (sheetMax !== undefined && !(Number.isInteger(sheetMax) && sheetMax >= 256 && sheetMax <= 16384)) return fail("--sheet-max: the largest sheet side in pixels, 256–16384 (default 4096)", o.json);
+  // Short assets are captured on several Chrome workers unless --workers says otherwise.
+  const workers = o.workers ?? String(Math.max(1, Math.min(6, Math.floor(os.cpus().length / 2))));
+  if (o.renderer === "native" && !o.json) console.error("motion-use: --alpha captures in Chrome (the native renderer has no transparent output yet)");
+  const warnings = [];
+  const r = await each(briefPath, { ...o, requireNarration: false }, async (proj, id, out, brief) => {
+    if (brief.engine) return { ok: false, id, error: "--alpha: an external engine's frames are opaque; draw the effect in the composition alone" };
+    if ((brief.music && brief.music !== "none") || brief.tracks?.length || proj.narrationTracks?.length)
+      warnings.push(`${id}: sound is left out of an alpha asset (music, narration and effects)`);
+    if ((brief.motionBlur?.samples ?? 1) > 1) warnings.push(`${id}: motionBlur is off in an alpha asset (it averages against an opaque background)`);
+    const dir = path.join(out, "alpha", id),
+      captured = path.join(proj.dir, "alpha-frames");
+    try {
+      claimDir(dir);
+    } catch (e) {
+      return { ok: false, id, error: e.message };
+    }
+    if (!o.json) console.error(`rendering ${id} with alpha (${proj.total.toFixed(2)}s at ${proj.fps} fps, Chrome)…`);
+    o._progress?.("capture_encode", "start", { lang: proj.lang, format: proj.format });
+    const hf = await runHyperframes(["render", proj.dir, "--format", "png-sequence", "--output", captured, "--fps", String(proj.fps), "--quiet", "--workers", workers, o.gpu ? "--browser-gpu" : "--no-browser-gpu"], {});
+    o._progress?.("capture_encode", hf.code ? "error" : "finish");
+    const want = Math.round(proj.total * proj.fps),
+      got = fs.existsSync(captured) ? fs.readdirSync(captured).filter((f) => /^frame_\d+\.png$/.test(f)).length : 0;
+    if (hf.code !== 0 || got !== want)
+      return { ok: false, id, error: hf.code !== 0 ? hf.out.trim().split("\n").slice(-15).join("\n") : `captured ${got} of ${want} frames` };
+    let manifest;
+    try {
+      manifest = exportAlpha({ captured, dir, name: brief.name, fps: proj.fps, width: proj.fmt.w, height: proj.fmt.h, trim: !o["no-trim"], scale, anchor: brief.anchor ?? null, previewFrames: o["preview-frames"] === undefined ? 12 : Number(o["preview-frames"]), outputs, ...(sheetMax ? { sheetMax } : {}) });
+    } catch (e) {
+      return { ok: false, id, error: e.message };
+    }
+    for (const n of manifest.notes) warnings.push(`${id}: ${n}`);
+    if (!o.json) console.log(dir);
+    return { ok: true, id, alpha: true, dir, manifest: path.join(dir, `${brief.name}.json`), frames: manifest.frames, size: [manifest.frameWidth, manifest.frameHeight], files: manifest.files };
+  });
+  if (r.code !== 0 && !r.results) return r.code;
+  if (o.json) console.log(JSON.stringify({ ok: r.code === 0, outputs: r.results, warnings: [...(r.warnings ?? []).map((w) => (typeof w === "string" ? w : `${w.path}: ${w.message}`)), ...warnings] }, null, 2));
+  else {
+    for (const w of warnings) console.error(`warning: ${w}`);
+    for (const x of r.results ?? []) if (!x.ok) console.error(`motion-use: alpha render failed for ${x.id}:\n${x.error}`);
+  }
+  return r.code;
+}
 
 const ENGINE_TEXT = {
   skipped: "external engine",
@@ -1673,6 +1941,8 @@ function fitSize(file, max, workDir) {
 
 async function voiceover(o, [briefPath, ...rest]) {
   if (briefPath === "check") return voiceoverCheck(o, rest);
+  if (briefPath === "providers") return voiceoverProviders(o);
+  if (briefPath === "use") return voiceoverUse(o, rest);
   if (briefPath === "audition") {
     if (rest.length !== 1) return fail("voiceover audition <plan.json> --out <fresh-directory>", o.json);
     const result = await auditionVoices(rest[0], o.out, { allowCode: Boolean(o["allow-code"]) });
@@ -1689,8 +1959,8 @@ async function voiceover(o, [briefPath, ...rest]) {
       return 1;
     }
     warnScriptDrift(c);
-    if (o.engine && !["edge", "azure", "command"].includes(o.engine))
-      return fail("--engine must be azure, edge or command", o.json);
+    if (o.engine && !VO_ENGINE_NAMES.includes(o.engine))
+      return fail(`--engine must be one of: ${VO_ENGINE_NAMES.join(", ")}`, o.json);
     o._progress?.("tts", "start");
     const res = await generateFilmNarration(c.film, {
       langs: c.langs,
@@ -1710,6 +1980,8 @@ async function voiceover(o, [briefPath, ...rest]) {
           {
             ok,
             engine: res.engine,
+            ...(res.preview ? { preview: true, note: res.note } : {}),
+            ...(res.warnings ? { warnings: res.warnings } : {}),
             files: res.rows.map((row) => {
               const track = row.status !== "error" && post.film.tracks.find((a) => a.id === row.scene && a.lang === row.lang && a.role === "voiceover");
               const window = post.film.narrationPlans.find((p) => p.id === row.scene);
@@ -1728,6 +2000,7 @@ async function voiceover(o, [briefPath, ...rest]) {
         console.log(
           `${row.status}: ${row.lang}/${row.scene}${row.error ? ": " + row.error : ""}`,
         );
+      if (res.preview) console.error(`note: ${res.note}. No voice service is configured; see motion-use voiceover providers.`);
       if (!post.ok) printReport(post.report);
     }
     return ok ? 0 : 1;
@@ -1743,8 +2016,8 @@ async function voiceover(o, [briefPath, ...rest]) {
     else printReport({ errors, warnings, timelines: [] });
     return 1;
   }
-  if (o.engine && !["azure", "edge", "command"].includes(o.engine))
-    return fail("--engine must be azure, edge or command", o.json);
+  if (o.engine && !VO_ENGINE_NAMES.includes(o.engine))
+    return fail(`--engine must be one of: ${VO_ENGINE_NAMES.join(", ")}`, o.json);
   const langs = list(o.lang) ?? brief.languages;
   if (!brief.scenes.some((s) => s.narration))
     return fail(
@@ -1762,7 +2035,7 @@ async function voiceover(o, [briefPath, ...rest]) {
   if (o.json)
     console.log(
       JSON.stringify(
-        { ok: failed.length === 0, engine: res.engine, files: res.rows, errors: failed.map((r) => ({ scene: r.scene, lang: r.lang, message: r.error })) },
+        { ok: failed.length === 0, engine: res.engine, ...(res.preview ? { preview: true, note: res.note } : {}), ...(res.warnings ? { warnings: res.warnings } : {}), files: res.rows, errors: failed.map((r) => ({ scene: r.scene, lang: r.lang, message: r.error })) },
         null,
         2,
       ),
@@ -1774,7 +2047,7 @@ async function voiceover(o, [briefPath, ...rest]) {
       );
     if (res.engine === "edge")
       console.error(
-        "note: edge-tts is preview quality and its audio is not cleared for publishing; for a public video use --engine azure (AZURE_SPEECH_KEY, AZURE_SPEECH_REGION).",
+        `note: ${PREVIEW_NOTE}. No voice service is configured; see motion-use voiceover providers.`,
       );
   }
   return failed.length ? 1 : 0;
@@ -1796,7 +2069,9 @@ function projectNarration(briefPath, o) {
 function runNarrationCheck(briefPath, o) {
   const { items, dir, project } = projectNarration(briefPath, o);
   const config = o._frozenNarrationCheck ?? resolveNarrationCheckConfig(project, { model: o["asr-model"], fallbackModel: o["asr-fallback-model"] });
-  const result = o["no-asr"]
+  const result = config.enabled === false
+    ? { ok: true, status: "DISABLED", human_review: "NOT_REQUIRED", lines: [], config, skipped: `disabled in film.json narrationCheck: ${config.reason}`, disabled: { reason: config.reason } }
+    : o["no-asr"]
     ? { ok: true, status: "SKIPPED", human_review: "UNREVIEWED", lines: [], config, skipped: "--no-asr" }
     : checkNarration(items, { ...config, allowNarrationFlags: o["allow-narration-flags"], dir, force: Boolean(o._refreshAsr), log: o.json ? () => {} : (m) => console.error(m) });
   return { ...result, required: items.length > 0, ...(o["allow-asr-skip"]?.trim() ? { waiver: { reason: o["allow-asr-skip"].trim() } } : {}) };
@@ -1840,6 +2115,10 @@ async function still(o, [briefPath]) {
     if (at || shotIds || everyBeats) return fail("--onion replaces --at/--shot/--beats; pass one of them", o.json);
   }
   const r = await each(briefPath, o, async (proj, id, out, brief) => {
+    if (o.anchors && (onion || at || shotIds || everyBeats))
+      return { ok: false, id, error: "--anchors cannot be combined with other time selections" };
+    if (o.anchors && !proj.narrationAnchors?.length)
+      return { ok: false, id, error: "--anchors requires narration lines with resolved anchors" };
     if (onion) return onionSkin(proj, id, out, onion, o, brief);
     // --beats n: a frame on every n-th beat of the film's grid, the hits a cut or a UI change should land on.
     let beatTimes = null;
@@ -1865,6 +2144,7 @@ async function still(o, [briefPath]) {
     }
     // Default: one frame per scene, once its content has finished arriving.
     const times =
+      (o.anchors ? anchorFrames(proj.narrationAnchors, proj.fps, proj.total) : null) ??
       at ??
       beatTimes ??
       shotTimes ??
@@ -1874,7 +2154,7 @@ async function still(o, [briefPath]) {
       );
     if (times.some((t) => t >= proj.total))
       return { ok: false, id, error: "--at must be within the film duration" };
-    const selection = shotIds ? `shot-${shotIds.join("-")}` : at ? "at" : everyBeats ? `beats-${everyBeats}` : "review";
+    const selection = o.anchors ? "anchors" : shotIds ? `shot-${shotIds.join("-")}` : at ? "at" : everyBeats ? `beats-${everyBeats}` : "review";
     const run = `${selection}-${crypto.randomUUID().slice(0, 8)}`;
     const dir = path.join(out, "stills", id, run);
     claimDir(dir);
@@ -1937,7 +2217,17 @@ async function still(o, [briefPath]) {
     if (blocked) return { ok: false, id, error: blocked };
     const tmpSheet = path.join(dir, ".sheet.png");
     fs.writeFileSync(path.join(dir, "frames.json"), JSON.stringify(times.map((time, i) => ({ time, shot: proj.scenes.find((s) => time >= s.start && time < s.start + s.duration)?.id ?? null, file: pngs[i] })), null, 2) + "\n");
-    const sheet = contactSheet(pngs, tmpSheet, proj.fmt)
+    // --alpha: the frames stay RGBA; the sheet shows each one over dark and over a checkerboard.
+    const shown = o.alpha ? pngs.map((f) => backdrop(f, f.replace(/\.png$/, "-backdrop.png"), proj.fmt)) : pngs;
+    // --alpha: say which stills reach the canvas edge (cut off there in the asset).
+    if (o.alpha && !o.json)
+      pngs.forEach((f, i) => {
+        try {
+          const edges = Object.keys(edgeFrames(measureAlpha(f, 1).perFrame, proj.fmt.w, proj.fmt.h));
+          if (edges.length) console.error(`warning: ${id}: at ${times[i].toFixed(2)}s the effect touches the canvas ${edges.join(", ")} edge; it is cut off there`);
+        } catch {}
+      });
+    const sheet = contactSheet(shown, tmpSheet, o.alpha ? { ...proj.fmt, w: proj.fmt.w * 2 } : proj.fmt)
       ? (commitOutput(out, tmpSheet, sheetFile), sheetFile)
       : null;
     if (!o.json) {
@@ -2193,6 +2483,7 @@ async function beats(o, [file]) {
 
 async function compare(o, [a, b]) {
   if (!a || !b) return fail("compare needs two videos: compare <a> <b> --times 1.5,4", o.json);
+  if (o.video) return compareVideo(o, a, b);
   const times = list(o.times ?? o.at)?.map(Number);
   if (!times?.length || times.some((t) => !Number.isFinite(t)))
     return fail("--times takes seconds like 1.5,4", o.json);
@@ -2202,6 +2493,43 @@ async function compare(o, [a, b]) {
   const r = compareVideos(path.resolve(a), path.resolve(b), out, { times });
   if (o.json) console.log(JSON.stringify({ ok: true, ...r }, null, 2));
   else console.log(r.out);
+  return 0;
+}
+
+async function compareVideo(o, a, b) {
+  const nums = (v, name) => {
+    const xs = list(v);
+    if (!xs) return undefined;
+    if (xs.length > 2 || xs.some((x) => !Number.isFinite(Number(x)))) throw new Error(`--${name} takes one number or two (a,b), like 0,2.5`);
+    return xs.length === 1 ? Number(xs[0]) : xs.map(Number);
+  };
+  const one = (v, name) => {
+    if (v === undefined) return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new Error(`--${name} takes a number, got ${v}`);
+    return n;
+  };
+  const labels = o.labels === undefined ? undefined : o.labels.split(",").map((x) => x.trim());
+  if (labels && labels.length !== 2) return fail("--labels takes two names: --labels A,B", o.json);
+  const out = path.resolve(o.out ?? "compare.mp4");
+  if (path.extname(out).toLowerCase() !== ".mp4") return fail("--video writes an MP4: --out compare.mp4", o.json);
+  if (fs.existsSync(out) && !o.force) return fail(`${out} exists; pass --force or choose --out`, o.json);
+  const width = o.width === undefined ? undefined : Number(o.width);
+  const r = compareVideoClip(path.resolve(a), path.resolve(b), out, {
+    labels,
+    title: o.title ?? "",
+    from: nums(o.from, "from"),
+    speed: nums(o.speed, "speed"),
+    duration: one(o.duration, "duration"),
+    fps: one(o.fps, "fps"),
+    audio: o.audio,
+    ...(width === undefined ? {} : { width }),
+  });
+  if (o.json) console.log(JSON.stringify({ ok: true, ...r }, null, 2));
+  else {
+    console.log(r.out);
+    for (const s of r.sides) if (s.held > 0) console.error(`note: ${s.label} ends ${s.held}s early and holds its last frame`);
+  }
   return 0;
 }
 
@@ -2245,6 +2573,145 @@ function contactSheet(pngs, out, fmt) {
     );
   }
   return fs.existsSync(out);
+}
+
+/** Configured voice services with a live key check, and the engine `voiceover` would pick. */
+async function providerReport(o) {
+  const user = readUserConfig();
+  const found = discoverProviders();
+  const rows = await Promise.all(found.map(async (p) => {
+    const base = { provider: p.provider, label: p.label, source: p.source, selected: user.voiceover?.provider === p.provider };
+    if (!p.complete) return { ...base, ok: false, detail: `${p.source}; missing ${p.missing.join(", ")}: ${configureHint(p.provider)}` };
+    if (o.offline) return { ...base, ok: true, verified: false, detail: `${p.source}; key not verified (--offline)` };
+    const v = await validateProvider(p.provider, p.cred);
+    return { ...base, ok: v.ok, verified: v.ok, ...(v.keyInvalid ? { keyInvalid: true } : {}), detail: `${p.source}; ${v.detail}` };
+  }));
+  for (const name of PROVIDER_NAMES)
+    if (!found.some((p) => p.provider === name))
+      rows.push({ provider: name, label: PROVIDERS[name].label, ok: false, configured: false, detail: `not configured (optional): ${configureHint(name)}` });
+  let def, choices = null;
+  try {
+    const usable = found.filter((p) => rows.find((r) => r.provider === p.provider)?.ok);
+    def = chooseEngine({ providers: usable, config: user }).engine;
+  } catch (e) { def = null; choices = e.choices; }
+  return { rows, default: def ?? `choose one of ${choices.join(", ")} (motion-use voiceover use <provider> --voice <id>)`, choices, selected: user.voiceover ?? null, config: userConfigPath() };
+}
+
+async function voiceoverProviders(o) {
+  const rep = await providerReport(o);
+  if (o.json) console.log(JSON.stringify({ ok: true, ...rep }, null, 2));
+  else {
+    for (const r of rep.rows) console.log(`${r.ok ? "ok  " : r.keyInvalid ? "BAD " : "--  "} ${r.provider.padEnd(11)} ${r.selected ? "(selected) " : ""}${r.detail}`);
+    console.log(`selected: ${rep.selected ? `${rep.selected.provider} ${JSON.stringify(rep.selected.voices ?? {})}` : "none"} (${rep.config})`);
+    console.log(`voiceover will use: ${rep.default}${rep.default === "edge" ? ` — ${PREVIEW_NOTE}` : ""}`);
+  }
+  return 0;
+}
+
+async function voiceoverUse(o, [provider]) {
+  if (!provider) return fail("voiceover use <provider> --voice <id> [--lang zh] [--model m]", o.json);
+  const lang = o.lang ?? "zh";
+  if (provider !== "edge" && !o.voice && !readUserConfig().voiceover?.voices?.[lang] && !PROVIDERS[provider]?.voices?.[lang] && provider !== "azure")
+    return fail(`--voice <id> is required for ${provider}`, o.json);
+  const res = writeUserVoice({ provider, voices: o.voice ? { [lang]: o.voice } : {}, model: o.model });
+  if (o.json) console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+  else console.log(`voiceover: ${provider}${o.voice ? ` voice ${o.voice} (${lang})` : ""} remembered in ${res.file}`);
+  return 0;
+}
+
+const describeProfile = (name, p, def) =>
+  `${name === def ? "* " : "  "}${name.padEnd(14)} ${p.provider}${p.model ? ` ${p.model}` : ""} ${JSON.stringify(p.voices ?? {})}${p.rate ? ` rate ${typeof p.rate === "string" ? p.rate : JSON.stringify(p.rate)}` : ""}${p.stability !== undefined ? ` stability ${p.stability}` : ""}${p.similarity !== undefined ? ` similarity ${p.similarity}` : ""}${p.key ? ` key from ${p.key.env ? `env ${p.key.env}` : `keychain ${p.key.keychain}`}` : ""}`;
+
+/** Check one profile's key with a no-cost request. */
+async function checkProfileKey(p, o = {}) {
+  if (p.provider === "edge") return { ok: true, detail: `edge preview voice — ${PREVIEW_NOTE}` };
+  let cred;
+  try { cred = credentialsFor(p.provider, { keySource: p.key }); }
+  catch (e) { return { ok: false, detail: e.message }; }
+  if (o.offline) return { ok: true, verified: false, detail: "key found; not verified (--offline)" };
+  const v = await validateProvider(p.provider, cred);
+  return { ok: v.ok, verified: v.ok, ...(v.keyInvalid ? { keyInvalid: true } : {}), detail: v.detail };
+}
+
+// `motion-use voice`: named voice profiles at user level; the default one speaks every project
+// that does not choose its own voice.
+async function voiceCmd(o, [sub, ...rest]) {
+  const print = (obj, text) => (o.json ? console.log(JSON.stringify({ ok: true, ...obj }, null, 2)) : console.log(text));
+  try {
+    if (!sub || sub === "list") {
+      const l = listProfiles();
+      const names = Object.keys(l.profiles);
+      print(l, names.length ? `${names.map((n) => describeProfile(n, l.profiles[n], l.default)).join("\n")}\n(${l.file}; * = default)` : `no voice profiles yet (${l.file}); save one with motion-use voice set <name> --provider <p> --voice <id>, or motion-use voice save <audition-dir> <candidate>`);
+      return 0;
+    }
+    if (sub === "show") {
+      const p = getProfile(rest[0] ?? null);
+      if (!p) return fail("no default voice profile; motion-use voice list", o.json);
+      const key = await checkProfileKey(p, o);
+      print({ profile: p, key }, `${describeProfile(p.name, p, listProfiles().default)}\nkey: ${key.ok ? "ok" : key.keyInvalid ? "BAD" : "--"} ${key.detail}`);
+      return key.ok ? 0 : 1;
+    }
+    if (sub === "set") {
+      const [name] = rest;
+      if (!name) return fail("voice set <name> --provider <p> --voice <id> [--lang zh] [--model m] [--rate +12%] [--instructions …] [--stability 0.5] [--similarity 0.8] [--key-env NAME | --key-keychain SERVICE] [--default]", o.json);
+      for (const k of ["stability", "similarity"]) if (o[k] !== undefined && !/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(o[k])) return fail(`--${k}: a number from 0 to 1`, o.json);
+      const prev = (() => { try { return getProfile(name); } catch { return null; } })();
+      const provider = o.provider ?? prev?.provider;
+      if (!provider) return fail("--provider is required for a new profile", o.json);
+      const lang = o.lang ?? "zh";
+      const same = prev?.provider === provider;
+      const profile = {
+        ...(same ? prev : {}), provider,
+        voices: { ...(same ? prev.voices : {}), ...(o.voice ? { [lang]: o.voice } : {}) },
+        ...(o.model ? { model: o.model } : {}), ...(o.rate ? { rate: o.rate } : {}),
+        ...(o.instructions !== undefined ? { instructions: o.instructions } : {}),
+        ...(o.stability !== undefined ? { stability: Number(o.stability) } : {}),
+        ...(o.similarity !== undefined ? { similarity: Number(o.similarity) } : {}),
+        ...(o["key-env"] ? { key: { env: o["key-env"] } } : o["key-keychain"] ? { key: { keychain: o["key-keychain"] } } : {}),
+      };
+      delete profile.name;
+      if (provider !== "edge" && provider !== "azure" && !Object.keys(profile.voices).length && !PROVIDERS[provider]?.voices)
+        return fail(`--voice <id> is required for ${provider}`, o.json);
+      const res = saveProfile(name, profile, { makeDefault: Boolean(o.default) });
+      print(res, `voice profile ${name} saved in ${res.file}${res.default === name ? " (default for every project)" : ""}`);
+      return 0;
+    }
+    if (sub === "save") {
+      const [dir, id] = rest;
+      if (!dir || !id || !o.name) return fail("voice save <audition-dir> <candidate-id> --name <profile> [--key-env NAME | --key-keychain SERVICE] [--default]", o.json);
+      const report = JSON.parse(fs.readFileSync(path.join(dir, "audition.json"), "utf8"));
+      const c = report.candidates?.find((x) => x.id === id);
+      if (!c) return fail(`no candidate "${id}" in ${path.join(dir, "audition.json")}; one of: ${(report.candidates ?? []).map((x) => x.id).join(", ")}`, o.json);
+      if (c.status === "error") return fail(`candidate ${id} failed in the audition (${c.error}); pick one that produced a sample`, o.json);
+      if (c.engine === "command") return fail("a command-bridge candidate cannot become a profile; use a built-in provider (elevenlabs, minimax, openai, azure)", o.json);
+      const profile = {
+        provider: c.engine, voices: { [report.lang]: c.voice },
+        ...(c.model ? { model: c.model } : {}), ...(c.rate && c.rate !== "+0%" ? { rate: c.rate } : {}),
+        ...(c.instructions ? { instructions: c.instructions } : {}),
+        ...(c.stability !== undefined && c.stability !== null ? { stability: c.stability } : {}),
+        ...(c.similarity !== undefined && c.similarity !== null ? { similarity: c.similarity } : {}),
+        ...(o["key-env"] ? { key: { env: o["key-env"] } } : o["key-keychain"] ? { key: { keychain: o["key-keychain"] } } : {}),
+      };
+      const res = saveProfile(o.name, profile, { makeDefault: o.default !== false });
+      print({ ...res, from: { audition: path.resolve(dir), candidate: id } }, `voice profile ${o.name} saved from ${id} (${c.label}) in ${res.file}${res.default === o.name ? "; now the default for every project" : ""}`);
+      return 0;
+    }
+    if (sub === "use") {
+      if (!rest[0]) return fail("voice use <name>", o.json);
+      const res = useProfile(rest[0]);
+      print(res, `default voice profile: ${rest[0]} (${res.file})`);
+      return 0;
+    }
+    if (sub === "remove") {
+      if (!rest[0]) return fail("voice remove <name>", o.json);
+      const res = removeProfile(rest[0]);
+      print(res, `removed voice profile ${rest[0]}${res.default ? `; default stays ${res.default}` : "; no default profile now"}`);
+      return 0;
+    }
+  } catch (e) {
+    return fail(e.message, o.json);
+  }
+  return fail("voice list|show [name]|set <name>|save <audition-dir> <candidate> --name <n>|use <name>|remove <name>", o.json);
 }
 
 async function doctor(o) {
@@ -2309,10 +2776,12 @@ async function doctor(o) {
     );
   // The native renderer is optional: without it films render in Chrome.
   const native = findRenderer();
-  // Voiceover engines are optional: reported, never a failure.
-  const azureReady = Boolean(
-    process.env.AZURE_SPEECH_KEY && process.env.AZURE_SPEECH_REGION,
-  );
+  // Voiceover engines are optional: reported, never a failure. Each configured key is verified.
+  const voice = await providerReport(o);
+  try {
+    const p = getProfile(null);
+    if (p) voice.profile = { ...p, key: await checkProfileKey(p, o) };
+  } catch {}
   const optional = [
     {
       name: "renderer native",
@@ -2321,13 +2790,8 @@ async function doctor(o) {
         ? `not installed (optional; films render in Chrome): ${native.missing}`
         : `motion-render ${native.version} (${native.bin})${native.caps.webgl ? `; WebGL on ANGLE (${native.caps.gl?.backend ?? "?"})` : `; WebGL films render in Chrome${native.caps.webgl_error ? ` (${native.caps.webgl_error})` : ""}`}${native.note ? `; ${native.note}` : ""}`,
     },
-    {
-      name: "voiceover azure",
-      ok: azureReady,
-      detail: azureReady
-        ? `region ${process.env.AZURE_SPEECH_REGION}`
-        : "not configured (optional): set AZURE_SPEECH_KEY and AZURE_SPEECH_REGION",
-    },
+    ...(voice.profile ? [{ name: `voice profile ${voice.profile.name}`, ok: voice.profile.key.ok, detail: `default for every project: ${voice.profile.provider}${voice.profile.model ? ` ${voice.profile.model}` : ""} ${JSON.stringify(voice.profile.voices ?? {})}; ${voice.profile.key.detail}`, ...(voice.profile.key.keyInvalid ? { keyInvalid: true } : {}) }] : []),
+    ...voice.rows.map((p) => ({ name: `voiceover ${p.provider}`, ok: p.ok, detail: p.detail, ...(p.keyInvalid ? { keyInvalid: true } : {}) })),
     {
       name: "voiceover edge",
       ok: edgeAvailable(),
@@ -2336,7 +2800,7 @@ async function doctor(o) {
         : "not installed (optional): pip install edge-tts",
     },
   ];
-  const defaultEngine = pickEngine();
+  const defaultEngine = voice.default;
   const ok = checks.every((c) => c.ok);
   if (o.json)
     console.log(
@@ -2347,6 +2811,7 @@ async function doctor(o) {
           checks,
           optional,
           voiceover_default_engine: defaultEngine,
+          voice_profile: voice.profile ?? null,
           disk,
         },
         null,
@@ -2359,7 +2824,7 @@ async function doctor(o) {
         `${c.ok ? "ok  " : "FAIL"} ${c.name.padEnd(28)} ${c.detail}${c.fix ? `\n     fix: ${c.fix}` : ""}`,
       );
     for (const c of optional)
-      console.log(`${c.ok ? "ok  " : "--  "} ${c.name.padEnd(28)} ${c.detail}`);
+      console.log(`${c.ok ? "ok  " : c.keyInvalid ? "BAD " : "--  "} ${c.name.padEnd(28)} ${c.detail}`);
     console.log(`disk available: ${(disk.available_bytes / 1024 ** 3).toFixed(2)} GiB (observed; use preflight <film> for an estimate)`);
     console.log(`voiceover default engine: ${defaultEngine}`);
     console.log(ok ? "all good" : "some checks failed");
@@ -2452,6 +2917,49 @@ async function retimeCmd(o, [film, ...extra]) {
   return 0;
 }
 
+async function footageCmd(o, [action, file, ...extra]) {
+  const usage = "footage speed <recording> --out <new.mp4> [--still 3] [--motion 2] [--span 120-150:1.2] [--min-segment 1.5] [--noise -60dB] [--freeze 0.5] [--mark name=226]";
+  if (action !== "speed" || !file || extra.length) return fail(usage, o.json);
+  const num = (name, v) => {
+    if (v === undefined) return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new Error(`--${name} takes a number`);
+    return n;
+  };
+  let r;
+  try {
+    const marks = o.mark?.length
+      ? Object.fromEntries(o.mark.map((m) => {
+          const x = /^([a-z][a-z0-9-]{0,39})=(\d+(?:\.\d+)?)$/i.exec(m);
+          if (!x) throw new Error(`--mark takes name=<source second>, e.g. domino=226 (got ${m})`);
+          return [x[1], Number(x[2])];
+        }))
+      : undefined;
+    r = speedFootage(file, {
+      out: o.out,
+      force: o.force,
+      still: num("still", o.still),
+      motion: num("motion", o.motion),
+      noise: o.noise,
+      freeze: num("freeze", o.freeze),
+      minSegment: num("min-segment", o["min-segment"]),
+      ranges: (o.span ?? []).map(parseSpeedRange),
+      marks,
+    });
+  } catch (e) {
+    return fail(e.message, o.json);
+  }
+  if (o.json) console.log(JSON.stringify(r, null, 2));
+  else
+    console.log([
+      `${r.file} (${r.source_duration}s → ${r.duration}s)`,
+      `map: ${r.map}`,
+      ...r.segments.map((s) => `  ${s.from.toFixed(2)}–${s.to.toFixed(2)}s ${s.kind} ×${s.speed} → ${s.start.toFixed(2)}–${s.end.toFixed(2)}s`),
+      `Use it in film.json: "videos": {"demo": {"file": "<path to this mp4>", "speedMap": "<path to the .speed.json>"}}; narration lines can then anchor to source seconds: "at": {"footage": "demo", "t": 226}`,
+    ].join("\n"));
+  return 0;
+}
+
 async function geoCmd(o,[file,...extra]) {
   if(!file || extra.length) return fail("geo <GeoJSON-or-TopoJSON> --out <new-map.json>",o.json);
   const r=exportGeo(file,{...o,idField:o["id-field"]});
@@ -2464,7 +2972,114 @@ async function concatCmd(o,[file,...extra]) {
   console.log(o.json?JSON.stringify(r,null,2):`${r.file}\n${r.report}${r.release_manifest?`\n${r.release_manifest}`:""}`);return r.ok?0:1;
 }
 
-async function musicCmd(o, [input, ...extra]) {
+async function musicCmd(o, args) {
+  if (["plan", "add", "audition", "choose", "prefer"].includes(args[0])) return musicLibraryCmd(o, args);
+  return musicScoreCmd(o, args);
+}
+
+function filmDirOf(input) {
+  const file = resolveProject(input ?? ".");
+  return { file, dir: path.dirname(file) };
+}
+
+function mediaChannels(file) {
+  try {
+    return Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", file], { encoding: "utf8" }).trim()) || 2;
+  } catch {
+    return 2;
+  }
+}
+
+async function musicLibraryCmd(o, [action, ...rest]) {
+  const print = (obj, text) => (o.json ? console.log(JSON.stringify({ ok: true, ...obj }, null, 2)) : console.log(text));
+  try {
+    if (action === "plan") {
+      let setting = o.setting;
+      if (!setting) try { setting = JSON.parse(fs.readFileSync(filmDirOf(rest[0]).file, "utf8")).brief?.setting; } catch {}
+      const plan = musicPlan(setting ?? "feed-short");
+      print(plan, [
+        `setting: ${plan.setting} → ${plan.route}`, plan.why, "", "search:",
+        ...plan.queries.map((q) => `  ${q.style}: ${q.query}\n    ${q.routes[0]}`),
+        "", plan.candidates, "", "licence checks:", ...plan.checks.map((c) => `  - ${c}`),
+        ...(plan.preferred ? ["", `remembered track: ${plan.preferred.title} (${plan.preferred.url})`] : []),
+        "", "next:", ...plan.next.map((n) => `  ${n}`),
+      ].join("\n"));
+      return 0;
+    }
+    if (action === "add") {
+      const [file, film] = rest;
+      if (!file) return fail("music add <file> --url <detail-page> --author <name> --license <licence> [--title t] [film]", o.json);
+      const { dir } = filmDirOf(film);
+      const rec = addTrack(dir, path.resolve(file), { url: o.url, author: o.author, license: o.license, title: o.title, probe: audioSeconds });
+      print(rec, `added ${rec.file} (${rec.seconds == null ? "?" : rec.seconds.toFixed(1)} s, sha256 ${rec.sha256.slice(0, 12)}…)\nrecorded in SOURCES.md and assets/music/sources.json; listening UNREVIEWED`);
+      return 0;
+    }
+    if (action === "audition") {
+      let film = null, tracks = rest;
+      if (rest[0] && (isFilm(rest[0]) || (fs.existsSync(rest[0]) && fs.statSync(rest[0]).isDirectory()))) [film, ...tracks] = rest;
+      if (!tracks.length || !o.out) return fail("music audition [film] <track>... --out <fresh-dir> [--seconds 40] [--narration <audio>] [--duck-mode sentence|signal] [--duck-to=-20] [--duck-attack 0.5] [--duck-release 0.9]", o.json);
+      const seconds = o.seconds ? Number(o.seconds) : 40;
+      if (!(seconds >= 5 && seconds <= 180)) return fail("--seconds: 5–180", o.json);
+      let voices;
+      if (o.narration) {
+        const file = path.resolve(o.narration);
+        voices = [{ file, start: 0, offset: 0, length: Math.min(seconds, audioSeconds(file)) }];
+      } else {
+        const c = checkFilm(film ?? ".", o);
+        if (!c.ok) return fail(c.report.errors.map((e) => `${e.path}: ${e.message}`).join("\n"), o.json);
+        const lang = c.langs[0] ?? c.film.languages?.[0];
+        voices = c.film.tracks
+          .filter((a) => a.role === "voiceover" && (!a.lang || a.lang === lang) && a.start < seconds && fs.existsSync(a.file))
+          .map((a) => ({ file: a.file, start: a.start, offset: a.offset ?? 0, length: Math.min(a.length, seconds - a.start) }));
+      }
+      const dir = filmDirOf(film).dir;
+      // Ducked as the film will mix it: the film's music.volume and music.duck, then any --duck-* flag.
+      let filmMusic = {};
+      try { const m = JSON.parse(fs.readFileSync(filmDirOf(film).file, "utf8")).music; if (m && typeof m === "object") filmMusic = m; } catch {}
+      const flags = { mode: o["duck-mode"], duckTo: o["duck-to"], attack: o["duck-attack"], release: o["duck-release"] };
+      let duck = filmMusic.duck;
+      if (Object.values(flags).some((v) => v !== undefined)) {
+        duck = typeof duck === "number" ? { duckTo: duck } : { ...(duck && typeof duck === "object" ? duck : {}) };
+        for (const [k, v] of Object.entries(flags)) if (v !== undefined) duck[k] = k === "mode" ? v : Number(v);
+      }
+      const bad = duckProblems(duck, "music.duck");
+      if (bad.length) return fail(bad.map((p) => `${p.path}: ${p.message}`).join("\n"), o.json);
+      const sources = readMusicSources(dir).tracks;
+      const candidates = tracks.map((t) => {
+        const abs = path.resolve(t);
+        const rel = path.relative(dir, abs).split(path.sep).join("/");
+        return { file: abs, source: sources.find((s) => s.file === rel) ?? null };
+      });
+      const r = auditionMusic({ voices: voices.map((v) => ({ ...v, channels: mediaChannels(v.file) })), seconds, candidates, out: o.out, probe: audioSeconds, volume: filmMusic.volume ?? 0.6, duck });
+      print(r, `${r.review}\n${r.candidates.map((c) => `  ${c.id}: ${c.status === "ok" ? c.sample + (c.loops ? ` (loops ${c.loops}×)` : "") : c.error}${c.source ? "" : "  — no source record (music add)"}`).join("\n")}\nlistening UNREVIEWED; choose with motion-use music choose ${r.out} <id> [film]`);
+      return r.ok ? 0 : 1;
+    }
+    if (action === "choose") {
+      const [dir, id, film] = rest;
+      if (!dir || !id) return fail("music choose <audition-dir> <id> [film] [--remember]", o.json);
+      const r = chooseMusic(path.resolve(dir), id, filmDirOf(film).file, { remember: Boolean(o.remember) });
+      print(r, `music → ${r.music.file} in ${r.film}${r.remembered ? `\nremembered in ${r.remembered}` : ""}`);
+      return 0;
+    }
+    if (action === "prefer") {
+      const patch = {};
+      if (o.style !== undefined) patch.style = o.style || null;
+      if (o.track === "none") patch.track = null;
+      if (!Object.keys(patch).length) {
+        const m = readUserConfig().music ?? {};
+        print({ music: m }, m.style || m.track ? `style: ${m.style ?? "-"}\ntrack: ${m.track ? `${m.track.title} (${m.track.url})` : "-"}` : 'no music preference (motion-use music prefer --style "cafe jazz")');
+        return 0;
+      }
+      const r = writeMusicPreference(patch);
+      print(r, `music preference saved in ${r.file}`);
+      return 0;
+    }
+  } catch (e) {
+    return fail(e.message, o.json);
+  }
+}
+
+async function musicScoreCmd(o, [input, ...extra]) {
   if (extra.length) return fail("music [film] --allow-code [--lang zh] [--out music.wav]", o.json);
   const c = checkFilm(input ?? ".", o);
   if (!c.ok) return fail(c.report.errors.map((e) => `${e.path}: ${e.message}`).join("\n"), o.json);
@@ -2584,7 +3199,7 @@ function projectSpace(input, o = {}) {
   const native = findRenderer();
   const streaming = isFilm(file) && !data.engine && o.renderer !== 'chrome' && data.renderer !== 'chrome' && !native.missing;
   const results = formats.map(format => {
-    const dims = FILM_FORMATS[format]; if (!dims) throw new Error(`unknown format: ${format}`);
+    const dims = filmFormatSize(format); if (!dims) throw new Error(`unknown format: ${format}`);
     return {format,...storagePreflight({path:o.out ?? path.join(path.dirname(file),'out'),width:dims[0],height:dims[1],fps:data.fps ?? 30,duration,streaming:data.engine ? Boolean(data.engine.stream) : streaming})};
   });
   return {ok:results.every(r=>r.ok), estimates:results, note:'Estimates are advisory; formats/languages run sequentially. Batch manifests reserve concurrent tasks separately.'};
@@ -2667,7 +3282,7 @@ async function scriptCmd(o, [action, project, ...extra]) {
         if(r.skipped){console.log(`${label}: ${r.skipped}`);continue;}
         if(r.source==="drift")console.log(`${label}: ${r.findings.length?`${r.findings.length} shot(s) differ — the voiceover reads film.json`:"film.json says what SCRIPT.md says"}`);
         else console.log(`${label}: ${r.findings.length} finding(s) · ${r.stats?.sentences??0} sentences, mean ${r.stats?.meanUnits??0} units, first person ${r.stats?.firstPerson??0}`);
-        for(const f of r.findings)console.log(`  ${f.rule}${f.shot?` [${f.shot}]`:""}: "${[...f.text].slice(0,40).join("")}"\n    ${f.message}`);
+        for(const f of r.findings)console.log(`  ${f.priority==="high"?"[high] ":""}${f.rule}${f.shot?` [${f.shot}]`:""}: "${[...f.text].slice(0,40).join("")}"\n    ${f.message}`);
       }
       if(stopSlop&&!stopSlop.installed)console.log(`stop-slop second-layer check skipped (${stopSlop.reason}); install: ${stopSlop.install}`);
       for(const run of stopSlop?.runs??[])if(run.error)console.log(`stop-slop ${run.source} ${run.lang} skipped: ${run.error}`);
@@ -2676,7 +3291,8 @@ async function scriptCmd(o, [action, project, ...extra]) {
     return 0;
   }
   if(action!=="review"||!project||extra.length)return fail("script lint [film] | script review <film> --reviewer gemini|chatgpt|claude|<label>",o.json);
-  const result=await reviewScript(project,o);
+  const result=await reviewScript(project,{...o,factsFrom:o["facts-from"]});
+  if(!o.json)for(const w of result.warnings??[])console.error(`warning: ${w}`);
   console.log(o.json?JSON.stringify(result,null,2):`${result.status}: ${result.file??result.prompt}`); return 0;
 }
 async function redactCmd(o, [file,...extra]) {

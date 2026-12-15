@@ -59,7 +59,7 @@ test("English rules and skipped languages", () => {
 
 test("validate reports narration fingerprints as warnings, never errors", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mu-lint-"));
-  initFilm({ lang: "zh", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh", format: "landscape" }, dir);
   const data = JSON.parse(fs.readFileSync(path.join(dir, "film.json"), "utf8"));
   data.voiceover = false;
   data.languages = ["zh"];
@@ -83,7 +83,7 @@ test("script review asks for a separate voice pass carrying the lint evidence", 
   const voice = scriptReviewPrompt("稿子", {}, { focus: "voice", lint });
   assert.doesNotMatch(voice, /## 事实轮/);
   assert.doesNotMatch(scriptReviewPrompt("稿子", {}, { focus: "facts" }), /## 口语轮/);
-  assert.throws(() => scriptReviewPrompt("稿子", {}, { focus: "tone" }), /--focus/);
+  assert.throws(() => scriptReviewPrompt("稿子", {}, { focus: "style" }), /--focus/);
 });
 
 test("command reviewers run without a shell, get the prompt on stdin, and may print a preamble", async () => {
@@ -108,7 +108,7 @@ test("command reviewers run without a shell, get the prompt on stdin, and may pr
 
 test("a planned voice review records the focus and the lint evidence in its prompt", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mu-voice-"));
-  initFilm({ lang: "zh", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh", format: "landscape" }, dir);
   const file = path.join(dir, "film.json");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   data.shots[0].narration = { zh: "你每停对一次，三十秒后就多十个积分。" };
@@ -125,7 +125,7 @@ test("the SCRIPT.md shot table is linted before film.json exists or catches up",
   assert.deepEqual(scriptTableShots(md), [{ id: "hook", narration: "你每停对一次，三十秒后就多十个积分。" }]);
   assert.equal(scriptTableShots("| a | b |\n|---|---|\n| 1 | 2 |"), null);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mu-table-"));
-  initFilm({ lang: "zh", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh", format: "landscape" }, dir);
   fs.writeFileSync(path.join(dir, "SCRIPT.md"), md);
   const r = await reviewScript(dir, { reviewer: "codex", transport: "command", focus: "voice", plan: true, out: path.join(dir, "reviews", "02-voice.md") });
   assert.match(fs.readFileSync(r.prompt, "utf8"), /opening-quantity \[hook\]/);
@@ -192,7 +192,7 @@ test("script lint compares the SCRIPT.md table with film.json instead of trustin
 test("script lint <dir>, validate and the CLI report drift between SCRIPT.md and film.json", async () => {
   const { spawnSync } = await import("node:child_process");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mu-drift-"));
-  initFilm({ lang: "zh", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh", format: "landscape" }, dir);
   const data = JSON.parse(fs.readFileSync(path.join(dir, "film.json"), "utf8"));
   data.voiceover = false;
   data.languages = ["zh"];

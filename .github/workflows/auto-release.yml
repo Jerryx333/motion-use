@@ -1,3 +1,4 @@
+# Forks (repository owner other than leeguooooo) always run on GitHub-hosted runners: the build Mac is not theirs.
 name: Automatic release
 on:
   workflow_run:
@@ -18,7 +19,7 @@ jobs:
       github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') && 'ubuntu-latest' || fromJSON('["self-hosted","build"]') }}
     outputs:
       ready: ${{ steps.prepare.outputs.ready }}
       ref: ${{ steps.prepare.outputs.ref }}
@@ -36,7 +37,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tested=$(git rev-parse HEAD)
-          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --commit "$tested" --event push --status success --limit 100 --json databaseId --jq length)
+          # filter in jq: the API's status filter combined with --commit can miss a run that did pass
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$tested" --limit 100 --json conclusion,event,headBranch --jq 'map(select(.conclusion == "success" and .event == "push" and .headBranch == "main")) | length')
           test "$passed" -gt 0
       - name: Prepare version and tag atomically
         id: prepare

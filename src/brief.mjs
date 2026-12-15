@@ -2,10 +2,15 @@
 // human or an agent can fix the brief without reading this file.
 import fs from "node:fs";
 import path from "node:path";
+import { applyVoiceProfile } from "./tts-providers.mjs";
 
 export const STYLES = ["promo", "explainer"];
 export const FORMATS = { landscape: [1920, 1080], vertical: [1080, 1920] };
 export const FPS_VALUES = [24, 25, 30, 60];
+// ElevenLabs audio tags placed before the spoken text, never shown: "[curious]" or "[calm] [softly]".
+export const DELIVERY_RE = /^(?:\[[^\[\]\x00-\x1f]{1,100}\]\s*){1,4}$/;
+const deliveryOk = (v) => typeof v === "string" && (v.trim() === "" || DELIVERY_RE.test(v.trim()));
+const DELIVERY_HINT = 'ElevenLabs audio tags in square brackets, like "[curious]" or "[calm, conversational]" (1–4 tags); spoken, never captioned';
 export const SCENE_TYPES = ["title", "terminal", "steps", "diagram", "features", "image", "video", "stat", "compare", "kinetic", "code", "html", "cta"];
 
 /**
@@ -111,7 +116,8 @@ function annotations(s, out, p, { r, text }) {
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LANG_RE = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/;
 export const HEX_RE = /^#[0-9a-fA-F]{6}$/;
-export const VO_ENGINES = ["azure", "edge", "command"];
+export const VO_ENGINES = ["azure", "edge", "elevenlabs", "minimax", "openai", "command"];
+const ID_VOICE_ENGINES = ["command", "elevenlabs", "minimax", "openai"];
 const VOICE_RE = /^[A-Za-z]{2,3}-[A-Za-z]{2,4}(-[A-Za-z]+)?-[A-Za-z0-9]+(Neural|MultilingualNeural|HDNeural)?$/;
 const RATE_RE = /^[+-]\d{1,3}%$/;
 const langsFor = (data) => (Array.isArray(data.languages) ? data.languages.filter((l) => typeof l === "string") : ["en"]);
@@ -296,7 +302,10 @@ export function validateBrief(data, baseDir) {
   const sfx = data.sfx ?? true;
   if (typeof sfx !== "boolean") r.error("$.sfx", "true or false");
 
-  const vo = data.voiceover ?? null;
+  // A voice profile (user level, `motion-use voice`) fills whatever the project leaves out.
+  const fromProfile = applyVoiceProfile(data.voiceover ?? null);
+  if (fromProfile.error) r.error("$.voiceover.profile", fromProfile.error);
+  const vo = fromProfile.vo ?? null;
   let voiceover = null;
   if (vo !== null) {
     if (!isObj(vo)) r.error("$.voiceover", 'an object like {"dir": "voiceover"}');
@@ -319,13 +328,24 @@ export function validateBrief(data, baseDir) {
         if (!isObj(vo.voices)) r.error("$.voiceover.voices", 'an object of voice names per language, like {"zh": "zh-CN-YunxiNeural"}');
         else
           for (const [l, v] of Object.entries(vo.voices)) {
-            if (typeof v !== "string" || (engine === "command" ? !v.trim() || v.length > 200 || /[\x00-\x1f]/.test(v) : !VOICE_RE.test(v))) r.error(`$.voiceover.voices.${l}`, engine === "command" ? "a nonempty provider voice ID up to 200 characters" : 'a voice name like "zh-CN-YunxiNeural"');
+            if (typeof v !== "string" || (ID_VOICE_ENGINES.includes(engine) ? !v.trim() || v.length > 200 || /[\x00-\x1f]/.test(v) : !VOICE_RE.test(v))) r.error(`$.voiceover.voices.${l}`, ID_VOICE_ENGINES.includes(engine) ? "a nonempty provider voice ID up to 200 characters" : 'a voice name like "zh-CN-YunxiNeural"');
             else voices[l] = v;
           }
       }
       const extra = {};
-      if (engine !== "command") for (const key of ["command", "model", "instructions"])
-        if (vo[key] !== undefined) r.error(`$.voiceover.${key}`, "requires engine:command; Azure/Edge do not accept these bridge controls");
+      const bridged = ["elevenlabs", "minimax", "openai"].includes(engine);
+      if (engine !== "command") for (const key of bridged ? ["command"] : ["command", "model", "instructions"])
+        if (vo[key] !== undefined) r.error(`$.voiceover.${key}`, bridged ? "requires engine:command" : "requires engine:command or a built-in provider (elevenlabs, minimax, openai); Azure/Edge do not accept these bridge controls");
+      if (bridged) {
+        if (vo.model !== undefined && (typeof vo.model !== "string" || !vo.model.trim() || vo.model.length > 200 || /[\x00-\x1f]/.test(vo.model)))
+          r.error("$.voiceover.model", "a provider model identifier");
+        else if (vo.model) extra.model = vo.model;
+        if (vo.instructions !== undefined && (typeof vo.instructions !== "string" || vo.instructions.length > 4000))
+          r.error("$.voiceover.instructions", "performance instructions up to 4000 characters");
+        else if (vo.instructions && engine !== "openai")
+          r.error("$.voiceover.instructions", `${engine} does not take free-text performance instructions; only openai (gpt-4o-mini-tts) and command bridges do`);
+        else extra.instructions = vo.instructions ?? "";
+      }
       if (engine === "command") {
         if (!Array.isArray(vo.command) || !vo.command.length || vo.command.some(a => typeof a !== "string" || !a || /[\x00-\x1f]/.test(a)))
           r.error("$.voiceover.command", "a nonempty argv array for a trusted TTS bridge, without shell interpolation");
@@ -354,9 +374,30 @@ export function validateBrief(data, baseDir) {
           r.error("$.voiceover.say", 'an object mapping non-empty strings to strings, like {"有数": "有树"}');
         else say = { ...vo.say };
       }
+      // ElevenLabs voice settings, audio tags and one-take generation; a pause cap for any engine.
+      for (const k of ["stability", "similarity"]) {
+        if (vo[k] === undefined) continue;
+        if (engine !== "elevenlabs") r.error(`$.voiceover.${k}`, "only engine elevenlabs takes voice settings");
+        else if (typeof vo[k] !== "number" || !(vo[k] >= 0 && vo[k] <= 1)) r.error(`$.voiceover.${k}`, "a number from 0 to 1");
+        else extra[k] = vo[k];
+      }
+      if (vo.delivery !== undefined) {
+        if (engine !== "elevenlabs") r.error("$.voiceover.delivery", "audio tags are only sent to engine elevenlabs (eleven_v4, eleven_v4_turbo, eleven_v3)");
+        else if (!deliveryOk(vo.delivery)) r.error("$.voiceover.delivery", DELIVERY_HINT);
+        else if (vo.delivery.trim()) extra.delivery = vo.delivery.trim();
+      }
+      if (vo.take !== undefined) {
+        if (!["line", "one"].includes(vo.take)) r.error("$.voiceover.take", '"line" (one request per scene, the default) or "one" (the whole script in one request, cut by character timing)');
+        else if (vo.take === "one" && engine !== "elevenlabs") r.error("$.voiceover.take", 'take "one" needs engine elevenlabs: it cuts the take by the character timing only ElevenLabs returns');
+        else if (vo.take === "one") extra.take = "one";
+      }
+      if (vo.maxPause !== undefined) {
+        if (!Number.isFinite(vo.maxPause) || vo.maxPause < 0.1 || vo.maxPause > 2) r.error("$.voiceover.maxPause", "seconds, 0.1–2: longer pauses inside a clip are shortened to this");
+        else extra.maxPause = vo.maxPause;
+      }
       const required=vo.required ?? (Array.isArray(data.scenes)&&data.scenes.some(s=>s?.narration));
       if(typeof required!=="boolean")r.error("$.voiceover.required","true or false; false is only for deliberately unnarrated output");
-      voiceover = { dir, volume, engine, voices, rates, say, required, ...extra };
+      voiceover = { dir, volume, engine, voices, rates, say, required, ...extra, ...(fromProfile.profile ? { profile: fromProfile.profile } : {}), ...(fromProfile.keySource ? { keySource: fromProfile.keySource } : {}) };
     }
   }
 
@@ -392,6 +433,10 @@ export function validateBrief(data, baseDir) {
         }
       }
       scene.narration = text(s.narration, `${p}.narration`, { required: false, max: 600 });
+      if (s.delivery !== undefined) {
+        if (!deliveryOk(s.delivery)) r.error(`${p}.delivery`, DELIVERY_HINT);
+        else if (s.delivery.trim()) scene.delivery = s.delivery.trim();
+      }
       scene.transition = s.transition ?? "fade";
       if (!TRANSITIONS.includes(scene.transition)) r.error(`${p}.transition`, `one of: ${TRANSITIONS.join(", ")} (how this scene comes in)`);
       const layouts = Object.hasOwn(LAYOUTS, s.type) ? LAYOUTS[s.type] : null;

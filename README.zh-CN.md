@@ -41,6 +41,7 @@ motion-use render ./study --allow-code --quality draft
 
 ```bash
 motion-use render my-film --allow-code --no-captions --no-bgm
+motion-use render fx --allow-code --alpha --scale 0.5   # 透明底特效素材：PNG 序列、精灵图、带透明的 WebM/MOV
 motion-use handoff my-film --out ./editing-package
 motion-use handoff --check --out ./editing-package
 motion-use concat parts.json --out ./joined --release  # 长片分段拼接，整体归一响度与验收
@@ -80,7 +81,7 @@ motion-use beats 歌曲.wav                    # 卡歌曲节拍：速度、第�
 
 **导演，不是堆幻灯片。** `film.json` 先用 `look` 锁定全片画风：一句话的风格、一套色板、角色怎么处理。每个镜头写清画面里的物、它自己在做什么、镜头怎么动。校验会标出幻灯片式的写法：“出现、展示、淡入”这类动词，开头和结尾都是字卡，连续三镜同一个运镜，整片没有一次快动作，以及蓝紫色板。绘图工具包给 `draw.js` 提供脉冲运镜（停住 → 0.28 秒快推 / 0.30 秒横移 / 0.17 秒砸入 → 停住），还有缓动和弹簧、12 fps 步进、手绘线、白板手写、色板和纸张纹理。渲染后，交付检查在成片上测运动：读起来像翻页 PPT、片中出现空画面、大面积蓝紫的影片不予交付，除非写明理由。方法参考了 [huashu-art-motion](https://github.com/alchaincyf/huashu-art-motion)（MIT），详见 [references/directing.md](references/directing.md)，八种解说画风见 [references/grammars.md](references/grammars.md)。
 
-镜头编排由 agent 写，CLI 不会把每段文字自动变成一个场景。每个镜头都有目的和看得见的动作。画面是时间的纯函数，所以同一个物体可以跨镜头延续，镜头可以跟着它走，动作可以对齐音乐的节拍网格。默认必须有旁白：按镜头写好，再生成或导入语音。渲染时会自动生成缺失的旁白；语音缺失、超长或没有混进成片，渲染都会失败。只有刻意不要旁白的片子才用 `voiceover:false`。可选的子帧采样能加运动模糊。字体和指定的图片会预加载；本地浏览器打包文件可以准备更复杂的渲染器，比如上面毛线案例用的 three.js 场景。
+镜头编排由 agent 写，CLI 不会把每段文字自动变成一个场景。镜头可以写目的和动作，也可以不写。画面是时间的纯函数，所以同一个物体可以跨镜头延续，镜头可以跟着它走，动作可以对齐音乐的节拍网格。旁白可选：片子需要声音时按镜头写好，再生成或导入语音。渲染时会自动生成缺失的旁白；写了的旁白超长或没有混进成片，渲染会失败。可选的子帧采样能加运动模糊。字体和指定的图片会预加载；本地浏览器打包文件可以准备更复杂的渲染器，比如上面毛线案例用的 three.js 场景。
 
 起步模板是一份可改的绘制练习，不是做好的广告，请按题材换掉它的编排。[OCS 片子](examples/ocs-film/film.json)演示了另一种做法：大号的 agent 名字收缩成两个端点，一条消息穿过去，展开成唤醒的脉冲，再收成标志。它是示意流程，不是真实消息投递的录屏。
 
@@ -88,7 +89,7 @@ motion-use beats 歌曲.wav                    # 卡歌曲节拍：速度、第�
 
 每次渲染还会输出封面、从**交付的 MP4** 抽帧得到的联系表，以及一份技术报告：能否完整解码，实测时长、帧率、尺寸，有无音频，响度和峰值，每个镜头的 RMS，暗场和静止区间，以及运动指标。编码成功不等于审美通过：在人或 agent 看过之前，`visual_review` 一直是 pending。Canvas 上画的文字不在 DOM 布局检查的覆盖范围内。音频按 -14 LUFS / -1 dBTP 的工作目标做两遍归一化；`--no-normalize` 保留原始电平。
 
-**眼睛看不出的问题，交给检查。** 渲染时会用 whisper 把每段旁白转成文字，和脚本逐句对照，标出读错的地方，比如把“AI”读成“A-A-I”、把“重试”读成“重视”（单独跑用 `voiceover check`）。它还会测量画面里每一段文字，超出画面或竖版安全区的、两段字叠在一起的（比如前一句还没淡出、下一句已经出现在同一位置）都会报出来，带上时间。字在屏幕上停留的时间不够读完（每个英文词 0.3 秒、每个汉字 0.15 秒，再加 0.5 秒），或者和背景的对比度低于 WCAG 标准，也会提醒；一秒内闪烁超过三次（WCAG 2.3.1）的片子过不了运动检查。每次渲染都会把当时的输入存成快照，配音改了以后也能用 `render --snapshot <id>` 原样重渲染。`render --release` 生成发各平台用的文件：x264 veryslow CRF 16 母版、需要时给 X 的 45 MB 以内版本、封面，再写一份带哈希的 `release-manifest.json`；上传前用 `verify --manifest` 确认手里的就是当前母版。
+**眼睛看不出的问题，交给检查。** 渲染时会用 whisper 把每段旁白转成文字，和脚本逐句对照，标出读错的地方，比如把“AI”读成“A-A-I”、把“重试”读成“重视”（单独跑用 `voiceover check`）。它还会测量画面里每一段文字，超出画面或竖版安全区的、两段字叠在一起的（比如前一句还没淡出、下一句已经出现在同一位置）都会报出来，带上时间。字在屏幕上停留的时间不够读完（每个英文词 0.3 秒、每个汉字 0.15 秒，再加 0.5 秒），或者和背景的对比度低于 WCAG 标准，或者大字标题压在本身就有文字、高对比细节的画面上，也会提醒；一秒内闪烁超过三次（WCAG 2.3.1）的片子过不了运动检查。每次渲染都会把当时的输入存成快照，配音改了以后也能用 `render --snapshot <id>` 原样重渲染。`render --release` 生成发各平台用的文件：x264 veryslow CRF 16 母版、需要时给 X 的 45 MB 以内版本、封面，再写一份带哈希的 `release-manifest.json`；上传前用 `verify --manifest` 确认手里的就是当前母版。
 
 **不绑定某一个渲染器。** `files` 可以把任意本地文件（glb、vrm、hdr、wasm……）交给浏览器里的库，页面里用 `window.filmFiles.<名字>` 取。`"engine": {"type": "command", "command": ["blender", "-b", "-P", "scene.py", "--"]}` 让外部引擎来画画面：motion-use 写一份任务文件，命令按帧输出 PNG，后面的流程都不变——配乐和旁白、叠在上面的透明 composition 层（3D 画面上的字幕，照样过文字检查）、交付检查、快照和发布母版。`--workers 4` 把帧分给四个进程同时渲染；声明 `"stream": true` 的引擎把原始 RGBA 写进 FIFO，FFmpeg 边收边编码；声明 `"parallel": true` 的引擎只起一个进程，用四个线程。任务文件的约定见 [references/film.md](references/film.md#external-engines)。
 
@@ -127,7 +128,7 @@ brief 是一组场景：`title`、`terminal`、`steps`、`diagram`、`features`�
 ## 你能得到什么
 
 - **两种风格。** `promo`：深色、带光效，每个节拍有音效。`explainer`：浅色纸面、节奏平稳，步骤依次高亮，流程图的箭头逐条画出。`theme.accent` 设定品牌色。
-- **旁白。** 把录音放进 `voiceover/<语言>/<场景 id>.mp3`，或者给每个场景写 `narration`，再运行 `motion-use voiceover`（Azure AI Speech，或作为预览的 edge-tts）。场景会自动拉长以容纳旁白，旁白之间不会重叠。没有旁白也能出片，只有配乐。
+- **旁白。** 把录音放进 `voiceover/<语言>/<场景 id>.mp3`，或者给每个场景写 `narration`，再运行 `motion-use voiceover`（本机配置过的服务都能用：Azure AI Speech、ElevenLabs、MiniMax、OpenAI TTS；一个都没配时才退回 edge-tts 预览声音）。场景会自动拉长以容纳旁白，旁白之间不会重叠。没有旁白也能出片，只有配乐。
 - **像样的封面。** 第 0 帧就是做好的第一个场景，播放器和信息流显示的是缩略图而不是黑帧；`render` 也会单独输出封面 PNG。
 - **真实素材。** `video` 场景播放你自己的录屏（可剪切、加速）；`image` 场景展示截图或用 [image-use](https://github.com/leeguooooo/image-use) 生成的插图。两者都能高亮一个区域（其余部分压暗）并放大。
 - **你的品牌。** 封面、片尾和（可选）每个场景上的 logo；带对比度检查的完整配色；你自己的字体，按每个视频用到的字裁剪，附带许可证。
@@ -154,7 +155,7 @@ motion-use 是一个 Node.js 程序，带一个可选的原生渲染器：影片
 |---|---|
 | `init [dir]` | 默认创建导演模式项目；`--mode template` 选择模板 brief：`--style`、`--name`、`--lang zh,en`、`--format landscape,vertical` |
 | `validate [brief]` | 检查 brief、文件、旁白长度和字形覆盖；打印时间线 |
-| `voiceover [brief]` | 按场景的 `narration` 生成语音：`azure`、`edge` 预览或 `command` 外部模型；`voiceover audition` 同稿试读，`voiceover check` 把旁白转成文字，标出读错的地方 |
+| `voiceover [brief]` | 按场景的 `narration` 生成语音：`azure` / `elevenlabs` / `minimax` / `openai`（key 读环境变量或系统钥匙串）、`edge` 预览或 `command` 外部模型；`voiceover providers` 实测 key，`voice save/set/use` 保存用户级配音角色，所有项目默认使用；`voiceover audition` 同稿试读，`voiceover check` 把旁白转成文字，标出读错的地方 |
 | `still [brief]` | 关键帧和联系表；`--at 1.5,4` 指定秒数，`--beats 4` 每小节一帧；`--onion 1.2-2` 把一段动作的若干帧叠成一张图，看间距判断缓动；绘制代码在帧之间留了状态时会警告 |
 | `render [brief]` | 每种语言 × 画幅一个 MP4，外加封面 PNG；`--quality draft\|standard\|high`、`--target github` / `--max-size 9MB`；`--release` 出平台母版和清单，`--snapshot <id>` 原样重渲染之前的版本，`--gate` 旁白被标出、文字出画或叠字时失败 |
 | `verify <mp4>` | 解码并测量交付的视频：检查帧、音频、运动指标；`--gate` 红灯时失败，`--loop` 检查循环接缝，`--manifest` 确认文件就是当前发布母版 |
@@ -163,7 +164,8 @@ motion-use 是一个 Node.js 程序，带一个可选的原生渲染器：影片
 | `beats <audio>` | 测一首歌：速度、第一个强拍、每小节响度、高潮；打印让片子从强拍开始的 `music` 配置 |
 | `music [film]` | 只渲染这条片子自己的配乐（`composition/score.js`：按题材选乐器、调式、高潮位置和画面重音），并报告每个镜头的音符数和配乐警告 |
 | `instruments [list\|install]` | 配乐方案演奏用的 CC0 真实乐器包（筝、竖琴、钢琴、钟、锣、框鼓、弦乐、木管……） |
-| `compare <a> <b>` | 两支片子同一时刻并排对比：`--times 1.5,4` |
+| `compare <a> <b>` | 两支片子同一时刻并排对比：`--times 1.5,4`；加 `--video` 输出一支左右并排同时播放的 MP4，可设 `--title`、`--labels A,B`，两边各自的 `--from` 起点和 `--speed` 变速 |
+| `capture <url\|html>` | 录网页作品（canvas、WebGL、CSS 动画）和它用 WebAudio 合成的声音：接管页面时间逐帧截图，不占屏幕，画面和声音同一个时钟，产出 `capture.mp4` + `audio.wav` + `capture.json`；`--duration`、`--press a@0.5`、`--page-key ArrowRight --page-every 8`（[references/capture.md](references/capture.md)） |
 | `doctor` | 检查 Node、FFmpeg、Chrome、引擎、原生渲染器和字体 |
 | `upgrade` | 更新 CLI 和它的 skill；`--check` 只检查不安装 |
 
@@ -199,3 +201,7 @@ still/render 会立即报错。子命令支持 `--help`。
 ### Tutorial and script review
 
 Use `motion-use init demo --mode tutorial` for screenshot steps; `motion-use script review demo --reviewer gemini` for a review saved for agent/author checks; `motion-use redact shot.png --box 40,80,300,60 --out private.png` for screenshot blur. Recommended order: script → review → voiceover listening → narrated draft → full release. See [tutorial and script review](docs/tutorial-and-script-review.md) for transports, facts/platforms, proportional steps and scoped narration waivers.
+
+### 核对长录像中的口播挂点
+
+运行 `motion-use still film.json --anchors`，自动输出每个口播挂点前后的帧和联系表。边界取片内最近一帧，重复帧只取一次。用 `validate` 对照各语言的实际开口时间和顺延量。SCRIPT.md 表格的 ID 应与 narration 列表的句子 ID 相同。retime 保留素材时间和标记，在新时间线上重新验证挂点。跨镜头的绝对时间素材仍须人工调整。

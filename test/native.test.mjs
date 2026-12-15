@@ -37,7 +37,7 @@ const cli = (args, env = {}) => {
 /** A short square film: built-in music, two effects (one aligned on its peak), a mono voice clip. */
 function soundFilm({ draw, duration = 4 } = {}) {
   const dir = temp();
-  initFilm({ lang: "en", format: "square" }, dir);
+  initFilm({ template: "story", lang: "en", format: "square" }, dir);
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.2", "-ac", "1", path.join(dir, "voice.wav")]);
   const file = path.join(dir, "film.json");
   const d = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -100,8 +100,8 @@ test("mix envelope: absolute points, held at both ends, replacing the clip volum
 });
 
 test("ffmpeg keeps duck false music at its volume under voiceover, with its final fade", async () => {
-  const dir = soundFilm();
-  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=4", path.join(dir, "song.wav")]);
+  const dir = soundFilm({ duration: 6 });
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=6", path.join(dir, "song.wav")]);
   const file = path.join(dir, "film.json");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   const samples = [];
@@ -122,9 +122,9 @@ test("ffmpeg keeps duck false music at its volume under voiceover, with its fina
     return Math.sqrt(window.reduce((sum, v) => sum + v * v, 0) / window.length);
   };
   const [ducked, constant] = samples;
-  assert.ok(Math.abs(rms(constant, 1.3, 1.8) / rms(ducked, 1.3, 1.8) - 4) < 0.01);
-  assert.ok(Math.abs(rms(constant, 1.3, 1.8) / rms(constant, 0.3, 0.8) - 1) < 0.01);
-  assert.ok(rms(constant, 3.9, 4) < rms(constant, 3.3, 3.6) * 0.3);
+  assert.ok(Math.abs(rms(constant, 1.6, 2) / rms(ducked, 1.6, 2) - 10) < 0.01);
+  assert.ok(Math.abs(rms(constant, 1.6, 2) / rms(constant, 2.6, 3) - 1) < 0.01);
+  assert.ok(rms(constant, 5.9, 6) < rms(constant, 5.3, 5.6) * 0.3);
 });
 
 test("strict Canvas checks preserve renderer selection errors and prior still validation", () => {
@@ -266,7 +266,7 @@ test("native stills: contact sheet, purity check, --onion and --guides", { timeo
 test("external engine with \"stream\": raw RGBA through a FIFO, one process, no overlay capture", { timeout: 300000 }, async (t) => {
   if (process.platform === "win32") return t.skip("FIFOs");
   const dir = temp();
-  initFilm({ lang: "en", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "en", format: "landscape" }, dir);
   const file = path.join(dir, "film.json");
   const log = path.join(dir, "jobs.ndjson");
   const d = JSON.parse(fs.readFileSync(file, "utf8"));

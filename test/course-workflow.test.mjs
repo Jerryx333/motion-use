@@ -10,7 +10,7 @@ import { retimeFilm } from '../src/retime.mjs';
 
 function fixture() {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'mu-course-'));
-  initFilm({lang:'zh',format:'square'},dir);
+  initFilm({ template: "story",lang:'zh',format:'square'},dir);
   const file=path.join(dir,'film.json'), data=JSON.parse(fs.readFileSync(file));
   Object.assign(data,{duration:2,music:'none',voiceover:{dir:'voiceover',engine:'azure'},shots:[{id:'a',start:0,end:2,duration:'narration',tail:.4,purpose:'math',action:'move the number',narration:{zh:{say:'一百六十次',text:'160 次'}}}]});
   const vo=path.join(dir,'voiceover'); fs.mkdirSync(path.join(vo,'zh'),{recursive:true});

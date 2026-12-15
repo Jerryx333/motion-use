@@ -26,7 +26,7 @@ import { isBlankFrame } from "../src/motion-check.mjs";
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mu-film-test-"));
 const project = () => {
   const dir = temp();
-  initFilm({ lang: "zh", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh", format: "landscape" }, dir);
   const file = path.join(dir, "film.json");
   const data=JSON.parse(fs.readFileSync(file,"utf8")); data.voiceover=false; fs.writeFileSync(file,JSON.stringify(data));
   return { dir, file, data };
@@ -74,7 +74,7 @@ test("default init creates an authored film and never replaces its code on re-in
     path.join(dir, "composition", "draw.js"),
     "my authored work",
   );
-  assert.throws(() => initFilm({ force: true }, dir), /already exists/);
+  assert.throws(() => initFilm({ template: "story", force: true }, dir), /already exists/);
   assert.equal(
     fs.readFileSync(path.join(dir, "composition", "draw.js"), "utf8"),
     "my authored work",
@@ -86,11 +86,11 @@ test("init reports its source record and refuses an existing one before writing 
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sources = path.join(dir, "SOURCES.md");
   fs.writeFileSync(sources, "Selected files and licences from an existing project");
-  assert.throws(() => initFilm({}, dir), /SOURCES\.md already exists/);
+  assert.throws(() => initFilm({ template: "story" }, dir), /SOURCES\.md already exists/);
   assert.equal(fs.readFileSync(sources, "utf8"), "Selected files and licences from an existing project");
   assert.deepEqual(fs.readdirSync(dir), ["SOURCES.md"]);
   fs.unlinkSync(sources);
-  const result = initFilm({}, dir);
+  const result = initFilm({ template: "story" }, dir);
   assert.equal(result.sources, sources);
   assert.ok(fs.statSync(result.sources).size > 0);
   assert.ok(fs.existsSync(result.film));
@@ -128,15 +128,15 @@ test("bundled effects are allowlisted and cannot resolve arbitrary package paths
   assert.deepEqual(validateFilm(data,dir).errors,[]);
   data.audio[0].effect="../../secret";assert.ok(validateFilm(data,dir).errors.some(e=>e.path==="$.audio[0].effect"));
 });
-test("music duck accepts only booleans for built-in and imported music", () => {
+test("music duck accepts booleans, dB and settings for built-in and imported music", () => {
   const { dir, data } = project();
   fs.writeFileSync(path.join(dir, "song.wav"), "fixture");
   for (const source of [{ builtin: "pulse" }, { file: "song.wav" }]) {
-    for (const duck of [undefined, true, false]) {
+    for (const duck of [undefined, true, false, 0, {}, -12, { mode: "signal" }]) {
       data.music = { ...source, duck };
       assert.deepEqual(validateFilm(data, dir).errors, []);
     }
-    for (const duck of ["no", null, 0, [], {}]) {
+    for (const duck of ["no", null, []]) {
       data.music = { ...source, duck };
       assert.ok(validateFilm(data, dir).errors.some((e) =>
         e.path === "$.music.duck" && e.message.includes("boolean"),
@@ -150,7 +150,7 @@ test("music ducks by default; duck false removes browser and native automation",
   data.audio = [{ effect: "click", role: "voiceover", start: 1 }];
   for (const source of [{ builtin: "pulse", hits: [4.6] }, { file: "song.wav", bpm: 120 }]) {
     for (const duck of [undefined, false]) {
-      data.music = { ...source, volume: 0.6, duck };
+      data.music = { ...source, volume: 0.6, duck, loop: false };
       const { film, errors } = validateFilm(data, dir);
       assert.deepEqual(errors, []);
       const build = await buildFilm(film, "zh", "landscape", path.join(dir, "out", "build"));
@@ -158,14 +158,14 @@ test("music ducks by default; duck false removes browser and native automation",
       const html = fs.readFileSync(path.join(build.dir, "index.html"), "utf8");
       const tag = html.match(/<audio id="film-music"[^>]*>/)[0];
       assert.equal(music.volume, 0.6);
-      assert.equal(music.fadeOut, 0.3);
+      assert.equal(music.fadeOut, source.file ? 2.5 : 0.3);
       assert.match(tag, /data-volume="0.6"/);
-      assert.match(tag, /data-fade-out="0.3"/);
+      assert.ok(tag.includes(`data-fade-out="${music.fadeOut}"`));
       if (duck === false) {
         assert.equal(music.automation, null);
         assert.doesNotMatch(tag, /data-automation/);
       } else {
-        assert.ok(music.automation.some((p) => p.v === 0.15));
+        assert.ok(music.automation.some((p) => Math.abs(p.v - 0.6 * 10 ** ((source.file ? -20 : -12) / 20)) < 1e-8));
         assert.match(tag, /data-automation=/);
       }
     }

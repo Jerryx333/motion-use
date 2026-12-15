@@ -115,7 +115,7 @@ test("a video above the size limit is skipped with a warning, the reference is s
 
 test("film brief fields: init fills them, validate flags TODOs and a length the shots do not cover", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "motion-use-brief-"));
-  initFilm({ subject: "A paper boat app", purpose: "App Store preview", tone: "calm, precise", length: "30" }, dir);
+  initFilm({ template: "story", subject: "A paper boat app", purpose: "App Store preview", tone: "calm, precise", length: "30" }, dir);
   const film = JSON.parse(fs.readFileSync(path.join(dir, "film.json"), "utf8"));
   assert.equal(film.brief.subject, "A paper boat app");
   assert.equal(film.brief.length, 30);

@@ -51,7 +51,7 @@ test("#60 retry only rate limits with bounded backoff and redact service URLs", 
 });
 
 test("#60 failed generation preserves bytes, reports stale/error, and blocks retime", async () => {
-  const dir = temp(); initFilm({ lang: "en", format: "square" }, dir);
+  const dir = temp(); initFilm({ template: "story", lang: "en", format: "square" }, dir);
   const file = path.join(dir, "film.json"), data = JSON.parse(fs.readFileSync(file));
   data.duration = 2; data.music = "none";
   data.voiceover = { dir: "voiceover", engine: "azure" };
@@ -88,7 +88,7 @@ test("#61 progress emits only allowlisted metadata on stderr, stdout remains one
   progress("capture_encode", "start", { lang: "en", format: "square", script: "private" });
   time = 2000; progress("capture_encode", "progress", { frames: 30, total: 60 });
   assert.equal(rows[1].elapsed_s, 2); assert.equal(rows[1].frames, 30); assert.equal(rows[0].script, undefined);
-  const dir = temp(); initFilm({ lang: "en", format: "square" }, dir);
+  const dir = temp(); initFilm({ template: "story", lang: "en", format: "square" }, dir);
   const r = cli("render", dir, "--json", "--progress", "json", "--allow-code", "--quality", "invalid");
   assert.equal(r.status, 1); assert.equal(JSON.parse(r.stdout).ok, false);
   assert.equal(r.stderr.trim().split("\n").map((s) => JSON.parse(s))[0].phase, "command");

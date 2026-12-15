@@ -44,7 +44,7 @@ test('#100 focusShot clamps edges, stays deterministic and steps follow duration
   assert.throws(()=>M.focusShot(c,1,img,[-1,0,10,10]),/in-bounds/);
 });
 test('#100 tutorial scaffolds validate; redaction changes only selected source pixels',async t=>{
-  const dir=temp(t);initFilm({mode:'tutorial',lang:'en'},dir);
+  const dir=temp(t);initFilm({ template: "story",mode:'tutorial',lang:'en'},dir);
   const film=JSON.parse(fs.readFileSync(path.join(dir,'film.json')));assert.deepEqual(validateFilm(film,dir).errors,[]);assert.equal(film.formats[0],'vertical');
   const source=path.join(dir,'in.png'),out=path.join(dir,'out.png');
   const pixels=Buffer.alloc(100*100*3);for(let y=0;y<100;y++)for(let x=0;x<100;x++)pixels.fill((x%2)*255,(y*100+x)*3,(y*100+x)*3+3);
@@ -55,7 +55,7 @@ test('#100 tutorial scaffolds validate; redaction changes only selected source p
   await assert.rejects(redactImage(source,{out:source,boxes:[[1,1,2,2]]}),/different/);
 });
 test('#101 imports review with fact/platform risks without changing the script',async t=>{
-  const dir=temp(t);initFilm({lang:'en'},dir);const file=path.join(dir,'film.json');const film=JSON.parse(fs.readFileSync(file));film.brief.facts=['闲置 7 天会回收'];film.brief.platforms=['抖音'];fs.writeFileSync(file,JSON.stringify(film));
+  const dir=temp(t);initFilm({ template: "story",lang:'en'},dir);const file=path.join(dir,'film.json');const film=JSON.parse(fs.readFileSync(file));film.brief.facts=['闲置 7 天会回收'];film.brief.platforms=['抖音'];fs.writeFileSync(file,JSON.stringify(film));
   const before=fs.readFileSync(path.join(dir,'SCRIPT.md'),'utf8');const response=path.join(dir,'answer.json');
   fs.writeFileSync(response,JSON.stringify({issues:['钩子弱'],rewrite:'永久免费，实体信用卡，评论区扣套件。闲置 7 天会回收。',alternatives:['先看证据']}));
   const result=await reviewScript(dir,{response});assert.equal(result.status,'UNREVIEWED');

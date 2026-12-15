@@ -11,7 +11,7 @@ const entry = fileURLToPath(new URL("../bin/motion-use.mjs", import.meta.url));
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "mu-operations-cli-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  initFilm({ lang: "zh", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh", format: "landscape" }, dir);
   const file = path.join(dir, "film.json"), data = JSON.parse(fs.readFileSync(file));
   Object.assign(data, { duration: 2, fps: 30, music: "none", voiceover: false, shots: [{ id: "a", start: 0, end: 2, purpose: "count", action: "move dots" }] });
   fs.writeFileSync(file, JSON.stringify(data));

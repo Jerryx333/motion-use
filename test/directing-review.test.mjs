@@ -23,7 +23,7 @@ const hash = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "motion-directing-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  initFilm({ lang: "en", format: "square" }, dir);
+  initFilm({ template: "story", lang: "en", format: "square" }, dir);
   const file = path.join(dir, "film.json"), data = JSON.parse(fs.readFileSync(file));
   Object.assign(data, { duration: 4, bpm: 120, voiceover: false, music: "none", motionBlur: { samples: 1, shutter: 0 }, copy: { en: { title: "Test" } }, shots: [
     { id: "a", start: 0, end: 2, purpose: "test", action: "an object moves" },

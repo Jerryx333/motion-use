@@ -34,7 +34,7 @@ const sha = (file) =>
   crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const fixture = () => {
   const dir = temp();
-  initFilm({ lang: "en", format: "square" }, dir);
+  initFilm({ template: "story", lang: "en", format: "square" }, dir);
   const data = JSON.parse(fs.readFileSync(path.join(dir, "film.json")));
   Object.assign(data, {
     duration: 4,
@@ -88,7 +88,7 @@ test("#64 init creates a nonempty script scaffold and preserves authored script 
   assert.ok(fs.statSync(file).size > 0);
   assert.ok(fs.existsSync(path.join(p.dir, "reviews")));
   fs.writeFileSync(file, "User-authored script");
-  assert.throws(() => initFilm({}, p.dir), /already exists/);
+  assert.throws(() => initFilm({ template: "story" }, p.dir), /already exists/);
   assert.equal(fs.readFileSync(file, "utf8"), "User-authored script");
 });
 
@@ -225,7 +225,7 @@ test("#69 bare names initialize under the configurable project root; list report
     );
   }
   const local = temp();
-  initFilm({ lang: "en" }, path.join(local, "demo"));
+  initFilm({ template: "story", lang: "en" }, path.join(local, "demo"));
   const localRead = spawnSync(
     process.execPath,
     [path.resolve("bin/motion-use.mjs"), "validate", "demo", "--json"],

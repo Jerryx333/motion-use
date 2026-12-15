@@ -18,7 +18,7 @@ const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mu-engine-"));
 /** A 2 s, 30 fps landscape film; `engine` and `draw` (overlay code, or null for none) vary. */
 function project({ engine = { type: "command", command: [process.execPath, FAKE] }, draw = null, edit } = {}) {
   const dir = temp();
-  initFilm({ lang: "en", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "en", format: "landscape" }, dir);
   const file = path.join(dir, "film.json");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   Object.assign(data, {

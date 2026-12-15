@@ -725,10 +725,10 @@ window.__filmKit = function (view, film) {
   const localize = (v) => (v && typeof v === "object" ? (v[film.lang] ?? Object.values(v)[0]) : v);
   const fmt = (v, decimals = 0) => Number(v).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).replace("-", "−");
   // A number that rolls to its value and lands at `at` + `dur`. `value` may name a key in film.data.
-  function counter(c, t, at, { value, from = 0, at: start = 0, dur = 0.9, decimals = 0, prefix = "", suffix = "", size = 160 * unit, color = ink().ink, weight = 900, align = "center" } = {}) {
-    const v = Number(dataOf(value));
+  // With `rate` (units per second) it never lands: a live meter that keeps running from `from`.
+  function counter(c, t, at, { value, from = 0, at: start = 0, dur = 0.9, decimals = 0, prefix = "", suffix = "", size = 160 * unit, color = ink().ink, weight = 900, align = "center", rate = null } = {}) {
     if (t < start) return;
-    const shown = lerp(from, v, easings.expoOut((t - start) / dur));
+    const shown = rate !== null ? from + rate * (t - start) : lerp(from, Number(dataOf(value)), easings.expoOut((t - start) / dur));
     label(c, prefix + fmt(shown, decimals) + suffix, at[0], at[1], { size, color, weight, align });
   }
   // Bar, line or dot chart from [{label, value}] (or a film.data key). Bars grow from zero in turn;
@@ -986,6 +986,553 @@ window.__filmKit = function (view, film) {
     c.fillRect(0, 0, view.width, view.height);
     c.restore();
   }
+  // ---------------------------------------------------------------- typed lines, transitions, film post
+  // Building blocks, not a style: use them when the idea calls for them, and change them freely.
+  //
+  // Text typed key by key with a caret. Each new key erases back to the common prefix, then types
+  // the rest: [[0.4, "rent: 1,200"], [3, "rent: 1,450"], [5.2, "rent: too much"]]. Returns the
+  // visible text, its box and whether keys are moving now ("type" / "delete" / null), so sound
+  // effects and other drawing can follow it.
+  function typeline(c, t, keys, at, { cps = 14, erase = 26, caret = true, size = 80 * unit, color = ink().ink, caretColor = color, weight = 800, align = "left", mono = false, until = Infinity } = {}) {
+    if (!Array.isArray(keys) || !keys.length) throw new Error("typeline: keys must be [[at, text], ...]");
+    let k = -1;
+    while (k + 1 < keys.length && keys[k + 1][0] <= t) k++;
+    if (k < 0 || t >= until) return null;
+    // What key i shows at time u: erase what key i-1 actually showed when key i came (it may not
+    // have finished typing) back to the shared prefix, then type the rest.
+    const showAt = (i, u) => {
+      const next = Array.from(String(keys[i][1] ?? "")), prev = i > 0 ? showAt(i - 1, keys[i][0]).shown : [];
+      let keep = 0;
+      while (keep < prev.length && keep < next.length && prev[keep] === next[keep]) keep++;
+      const dt = u - keys[i][0], eraseDur = (prev.length - keep) / erase;
+      if (dt < eraseDur) return { shown: prev.slice(0, prev.length - Math.floor(dt * erase)), moving: "delete" };
+      const n = Math.min(next.length - keep, Math.floor((dt - eraseDur) * cps));
+      return { shown: next.slice(0, keep + n), moving: keep + n < next.length ? "type" : null };
+    };
+    const { shown, moving } = showAt(k, t);
+    const text = shown.join("");
+    c.font = fontOf(weight, size, mono);
+    const w = text ? c.measureText(text).width : 0;
+    const x0 = align === "center" ? at[0] - w / 2 : align === "right" ? at[0] - w : at[0];
+    if (text) label(c, text, x0, at[1], { size, color, weight, align: "left", mono });
+    // Solid while keys move, blinking once a second while idle.
+    if (caret && (moving || t % 1 < 0.55)) {
+      c.save();
+      c.fillStyle = caretColor;
+      c.fillRect(x0 + w + size * 0.06, at[1] - size * 0.48, Math.max(2, size * 0.055), size * 0.96);
+      c.restore();
+    }
+    return { text, x: x0, y: at[1], width: w, moving };
+  }
+
+  // One scene handing the frame to the next through a mask that grows over [at, at + dur].
+  // drawA / drawB paint whole scenes (background included); before the move only A is drawn,
+  // after it only B. "mode" is a function (c, p, {W, H, unit, t}) that adds subpaths for the part of
+  // the frame B already owns at progress p (0..1). Write one for each film, grown out of the object
+  // the cut is about (a lamp's light, a page that folds, a line that runs off the chart). "wipe"
+  // (angle in degrees) and "iris" (center) exist for drafts; a film made of them looks like every
+  // other film made of them.
+  function transition(c, t, at, dur, mode, drawA, drawB, { center = [view.width / 2, view.height / 2], angle = 0, ease = easings.cubicInOut } = {}) {
+    const p = ease(clamp((t - at) / dur));
+    if (p <= 0) return drawA(c, t);
+    if (p >= 1) return drawB(c, t);
+    drawA(c, t);
+    const W = view.width, H = view.height;
+    c.save();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    const s = c.canvas.width / W;
+    c.scale(s, s);
+    c.beginPath();
+    if (typeof mode === "function") mode(c, p, { W, H, unit, t });
+    else if (mode === "iris") {
+      const far = Math.max(...[[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => Math.hypot(x - center[0], y - center[1])));
+      c.arc(center[0], center[1], far * p, 0, Math.PI * 2);
+    } else if (mode === "wipe") {
+      // A straight edge sweeping across the frame in the direction of "angle".
+      const a = (angle * Math.PI) / 180, dx = Math.cos(a), dy = Math.sin(a), long = Math.hypot(W, H);
+      const reach = Math.abs(W * dx) + Math.abs(H * dy), d = -reach / 2 - 1 + (reach + 2) * p;
+      const pt = (along, side) => [W / 2 + dx * along - dy * side, H / 2 + dy * along + dx * side];
+      c.moveTo(...pt(-long, -long));
+      c.lineTo(...pt(d, -long));
+      c.lineTo(...pt(d, long));
+      c.lineTo(...pt(-long, long));
+      c.closePath();
+    } else throw new Error('transition: mode is a mask function (c, p, {W, H, unit, t}) or "wipe" / "iris"');
+    c.restore();
+    c.save();
+    c.clip();
+    drawB(c, t);
+    c.restore();
+  }
+
+  // Film post on the finished frame, drawn after everything except subtitles: bloom from the
+  // bright parts, warm halation round them, radial chromatic aberration, contrast and saturation.
+  // Choose the grade per film or chapter from its subject; nothing here is on by default.
+  const postCanvases = {};
+  const postCanvas = (key, w, h) => {
+    const k = postCanvases[key] ?? (postCanvases[key] = document.createElement("canvas"));
+    if (k.width !== w || k.height !== h) ((k.width = w), (k.height = h));
+    const x = k.getContext("2d");
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalAlpha = 1;
+    x.globalCompositeOperation = "source-over";
+    x.filter = "none";
+    x.clearRect(0, 0, w, h);
+    return [k, x];
+  };
+  function post(c, t, { bloom = 0, threshold = 0.72, radius = 24, halation = 0, halationColor = "#ff5a2a", ca = 0, contrast = 1, saturation = 1 } = {}) {
+    if (!bloom && !halation && !ca && contrast === 1 && saturation === 1) return;
+    const W = c.canvas.width, H = c.canvas.height, s = W / view.width;
+    const [src, sx] = postCanvas("src", W, H);
+    sx.drawImage(c.canvas, 0, 0);
+    c.save();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalAlpha = 1;
+    if (ca > 0) {
+      // Each channel scaled about the centre (red most, blue not at all), so the fringe grows to the
+      // edges and every channel still covers the frame.
+      // The first channel replaces the frame ("copy"; no fill, which the text check would read as a
+      // plate over everything drawn before), the others add to it.
+      [["#ff0000", 1 + 2 * ca], ["#00ff00", 1 + ca], ["#0000ff", 1]].forEach(([tint, k], i) => {
+        c.globalCompositeOperation = i ? "lighter" : "copy";
+        const [ch, cx] = postCanvas("ch" + i, W, H);
+        cx.drawImage(src, 0, 0);
+        cx.globalCompositeOperation = "multiply";
+        cx.fillStyle = tint;
+        cx.fillRect(0, 0, W, H);
+        c.drawImage(ch, (W - W * k) / 2, (H - H * k) / 2, W * k, H * k);
+      });
+      sx.globalCompositeOperation = "copy";
+      sx.drawImage(c.canvas, 0, 0);
+      sx.globalCompositeOperation = "source-over";
+    }
+    if (contrast !== 1 || saturation !== 1) {
+      c.globalCompositeOperation = "copy";
+      c.filter = "contrast(" + contrast + ") saturate(" + saturation + ")";
+      c.drawImage(src, 0, 0);
+      c.filter = "none";
+    }
+    if (bloom > 0 || halation > 0) {
+      // Bright pass at quarter size: brightness b then contrast k send luminance "threshold" to 0 and
+      // white to white (b = 1 / (1 + T), k = (1 + T) / (1 - T)); everything darker clips to black.
+      const q = 4, w = Math.max(1, Math.round(W / q)), h = Math.max(1, Math.round(H / q));
+      const [hi, hx] = postCanvas("hi", w, h);
+      const T = Math.min(0.95, Math.max(0, threshold));
+      hx.filter = "brightness(" + (1 / (1 + T)).toFixed(4) + ") contrast(" + ((1 + T) / (1 - T)).toFixed(4) + ")";
+      hx.drawImage(src, 0, 0, w, h);
+      const [bl, bx] = postCanvas("bl", w, h);
+      bx.filter = "blur(" + Math.max(0.5, (radius * s) / q).toFixed(2) + "px)";
+      bx.drawImage(hi, 0, 0);
+      c.globalCompositeOperation = "screen";
+      if (bloom > 0) ((c.globalAlpha = Math.min(1, bloom)), c.drawImage(bl, 0, 0, W, H));
+      if (halation > 0) {
+        const [ha, ax] = postCanvas("ha", w, h);
+        // Black under the blur so its transparent rim does not take the tint at the frame edges.
+        ax.fillStyle = "#000000";
+        ax.fillRect(0, 0, w, h);
+        ax.filter = "blur(" + Math.max(0.5, (radius * 2.2 * s) / q).toFixed(2) + "px)";
+        ax.drawImage(hi, 0, 0);
+        ax.filter = "none";
+        ax.globalCompositeOperation = "multiply";
+        ax.fillStyle = halationColor;
+        ax.fillRect(0, 0, w, h);
+        c.globalAlpha = Math.min(1, halation);
+        c.drawImage(ha, 0, 0, W, H);
+      }
+    }
+    c.restore();
+  }
+
+
+
+  // ---------------------------------------------------------------- diagrams (#121)
+  // A source document's own architecture / sequence diagram is the base layer; animation adds what
+  // a still picture cannot show (a message moving, a box lighting up, the camera walking a sequence).
+  // Coordinates are source-image pixels; `motion-use diagram boxes file.svg` lists every box.
+  // view = [cx, cy, w, h?]: the image region to show, centred on (cx, cy); h defaults to the rect's
+  // aspect. The region is fitted by width and height together, so a tall view never runs under the
+  // subtitles.
+  const imageOf = (image, who) => {
+    const img = typeof image === "string" ? window.filmAssets?.[image] : image;
+    if (!img) throw new Error(`${who}: no image "${image}"; declare it under film.json assets`);
+    return img;
+  };
+  const sizeOf = (img) => [img.naturalWidth || img.videoWidth || img.width, img.naturalHeight || img.videoHeight || img.height];
+  const rectOf = (r) => (Array.isArray(r) ? { x: r[0], y: r[1], w: r[2], h: r[3] } : r);
+  const fullView = (img, r) => {
+    const [iw, ih] = sizeOf(img);
+    return [iw / 2, ih / 2, Math.max(iw, (ih * r.w) / r.h), Math.max(ih, (iw * r.h) / r.w)];
+  };
+  const viewFix = (v, r) => (v.length >= 4 ? v.slice(0, 4) : [v[0], v[1], v[2], (v[2] * r.h) / r.w]);
+  // Boxes: [x, y, w, h], {x, y, w, h}, or an id from film.data.boxes / film.data.diagrams.<name>.boxes
+  // ("name:id" picks one diagram).
+  function boxOf(b) {
+    if (Array.isArray(b) && b.length === 4) return { x: b[0], y: b[1], w: b[2], h: b[3] };
+    if (b && typeof b === "object" && [b.x, b.y, b.w, b.h].every(Number.isFinite)) return b;
+    if (typeof b === "string") {
+      const [name, id] = b.includes(":") ? b.split(":") : [null, b];
+      const found = name
+        ? film.data?.diagrams?.[name]?.boxes?.[id]
+        : film.data?.boxes?.[id] ?? Object.values(film.data?.diagrams ?? {}).map((d) => d?.boxes?.[id]).find(Boolean);
+      if (found) return found;
+      throw new Error(`diagram box "${b}" is not in film.data.boxes or film.data.diagrams; run motion-use diagram boxes <svg>`);
+    }
+    throw new Error("diagram box: [x, y, w, h], {x, y, w, h} or a box id");
+  }
+  const pointOf = (q) => {
+    if (Array.isArray(q) && q.length === 2) return q;
+    const b = boxOf(q);
+    return [b.x + b.w / 2, b.y + b.h / 2];
+  };
+  function diagram(c, image, viewBox, { rect = tutorialLayout(), alpha = 1 } = {}) {
+    const img = imageOf(image, "diagram"), r = rectOf(rect);
+    const v = viewFix(viewBox ?? fullView(img, r), r);
+    if (!(v[2] > 0 && v[3] > 0)) throw new Error("diagram: view [cx, cy, w, h?] needs a positive width and height");
+    const s = Math.min(r.w / v[2], r.h / v[3]), cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    const p = (q) => { q = pointOf(q); return [cx + (q[0] - v[0]) * s, cy + (q[1] - v[1]) * s]; };
+    const box = (b) => { b = boxOf(b); const a = p([b.x, b.y]); return { x: a[0], y: a[1], w: b.w * s, h: b.h * s }; };
+    if (alpha > 0) {
+      // Only the part of the image that lands on the canvas is drawn (9-argument drawImage on the
+      // visible source region): a deeply zoomed diagram never asks for pixels far off screen.
+      const [iw, ih] = sizeOf(img), tl = p([0, 0]);
+      const sx0 = Math.max(0, -tl[0] / s), sy0 = Math.max(0, -tl[1] / s);
+      const sx1 = Math.min(iw, (view.width - tl[0]) / s), sy1 = Math.min(ih, (view.height - tl[1]) / s);
+      if (sx1 > sx0 && sy1 > sy0) {
+        c.save();
+        c.globalAlpha *= clamp(alpha);
+        c.drawImage(img, sx0, sy0, sx1 - sx0, sy1 - sy0, tl[0] + sx0 * s, tl[1] + sy0 * s, (sx1 - sx0) * s, (sy1 - sy0) * s);
+        c.restore();
+      }
+    }
+    return { s, view: v, rect: r, p, box, image: img };
+  }
+  // Camera on a diagram: keys = [[t, view], …]; each change eases over `dur` seconds.
+  function viewAt(t, keys, { dur = 0.7, ease = "cubicOut", rect = tutorialLayout() } = {}) {
+    if (!Array.isArray(keys) || !keys.length) throw new Error("viewAt: keys [[t, [cx, cy, w, h?]], …]");
+    const r = rectOf(rect);
+    let v = viewFix(keys[0][1], r);
+    for (let i = 1; i < keys.length; i++) {
+      const k = easeOf(ease)(clamp((t - keys[i][0]) / dur)), b = viewFix(keys[i][1], r);
+      if (k > 0) v = v.map((x, j) => lerp(x, b[j], k));
+    }
+    return v;
+  }
+  const along = (pts, k) => {
+    let tot = 0;
+    const seg = [];
+    for (let i = 1; i < pts.length; i++) {
+      const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      seg.push(d);
+      tot += d;
+    }
+    let d = clamp(k) * tot;
+    for (let i = 0; i < seg.length; i++) {
+      if (d <= seg[i]) return lerp2(pts[i], pts[i + 1], seg[i] ? d / seg[i] : 0);
+      d -= seg[i];
+    }
+    return pts[pts.length - 1];
+  };
+  function labelTag(c, text, x, y, size, fill, color) {
+    c.save();
+    c.font = fontOf(700, size, false);
+    const w = c.measureText(text).width + size * 1.1, h = size * 1.6;
+    rounded(c, x - w / 2, y - h / 2, w, h, h / 2, fill);
+    label(c, text, x, y, { size, color, weight: 700 });
+    c.restore();
+    return w;
+  }
+  // A token travelling along a polyline on the diagram (points in image px, or box ids = centres);
+  // the travelled path is highlighted behind it. k is progress 0–1; hold keeps it at the end.
+  function token(c, map, points, k, text, { color = ink().accent, size = 24 * unit, hold = false, trail = true } = {}) {
+    if (!(k > 0) || (k >= 1 && !hold)) return null;
+    const sp = points.map((q) => map.p(q));
+    if (sp.length < 2) throw new Error("token: at least two points");
+    if (trail) {
+      c.save();
+      c.strokeStyle = color;
+      c.globalAlpha *= 0.55;
+      c.lineWidth = 9 * unit;
+      c.lineCap = "round";
+      c.lineJoin = "round";
+      c.beginPath();
+      c.moveTo(sp[0][0], sp[0][1]);
+      for (let i = 1; i <= 40; i++) { const q = along(sp, (clamp(k) * i) / 40); c.lineTo(q[0], q[1]); }
+      c.stroke();
+      c.restore();
+    }
+    const q = along(sp, clamp(k));
+    if (text) labelTag(c, text, q[0], q[1], size, color, "#FFFFFF");
+    else {
+      c.save();
+      c.beginPath();
+      c.arc(q[0], q[1], 13 * unit, 0, Math.PI * 2);
+      c.fillStyle = color;
+      c.fill();
+      c.lineWidth = 4 * unit;
+      c.strokeStyle = "#FFFFFF";
+      c.stroke();
+      c.restore();
+    }
+    return q;
+  }
+  // Outline one box of the diagram (k = 0–1 fades it in).
+  function glow(c, map, box, k = 1, { color = ink().accent, width = 8 * unit, pad = 10 * unit } = {}) {
+    if (!(k > 0)) return;
+    const b = map.box(box);
+    c.save();
+    c.globalAlpha *= clamp(k);
+    c.lineWidth = width;
+    c.strokeStyle = color;
+    c.beginPath();
+    c.roundRect(b.x - pad, b.y - pad, b.w + pad * 2, b.h + pad * 2, 18 * unit);
+    c.stroke();
+    c.restore();
+  }
+  // Grey out one box: the part of the diagram this design does not use.
+  function dim(c, map, box, k = 1, { amount = 0.72, color = ink().bg, pad = 6 * unit } = {}) {
+    if (!(k > 0)) return;
+    const b = map.box(box);
+    c.save();
+    c.globalAlpha *= amount * clamp(k);
+    rounded(c, b.x - pad, b.y - pad, b.w + pad * 2, b.h + pad * 2, 14 * unit, color);
+    c.restore();
+  }
+  // Chapters: a card with the big number and title at the start of each chapter's first shot, then
+  // "3 · 一局怎么走" pinned top-left for every shot of the chapter. Call before M.captions.
+  function chapters(c, t, { card = 1.5, fade = 0.35, color = ink().accent, fill = ink().bg } = {}) {
+    const shot = (film.shots ?? []).find((s) => t >= s.start && t < s.end);
+    const ch = shot?.chapter;
+    if (!ch) return null;
+    const lt = t - shot.start, safe = view.safe ?? { x: view.width * 0.02, y: view.height * 0.03 };
+    if (!shot.chapterStart || lt > card + 0.1) {
+      const size = 26 * unit, text = `${ch.n} · ${ch.title}`;
+      c.save();
+      c.font = fontOf(700, size, false);
+      const w = c.measureText(text).width + size * 1.1;
+      c.restore();
+      labelTag(c, text, safe.x + 16 * unit + w / 2, safe.y + 22 * unit + size, size, ink().ink, ink().surface);
+    }
+    if (shot.chapterStart) {
+      const a = 1 - easings.cubicInOut(clamp((lt - card) / fade));
+      if (a > 0) {
+        c.save();
+        c.globalAlpha *= a;
+        c.fillStyle = fill;
+        c.fillRect(0, 0, view.width, view.height);
+        label(c, String(ch.n), view.width / 2, view.height * 0.38, { size: 200 * unit, color, weight: 800 });
+        label(c, ch.title, view.width / 2, view.height * 0.53, { size: 72 * unit, color: ink().ink, weight: 800, maxWidth: view.width * 0.86 });
+        c.restore();
+      }
+    }
+    return ch;
+  }
+  // When a phrase of a shot's narration is said (absolute seconds, like t). Measured word timing
+  // when the voice service gave it; otherwise estimated from the phrase's position in the text over
+  // the voiced part of the shot. A phrase the narration does not contain returns Infinity, so the
+  // action it drives never appears instead of appearing at a wrong time.
+  function when(phrase, { shot: id, off = 0, tail = 1.3 } = {}) {
+    const shot = id ? (film.shots ?? []).find((s) => s.id === id) : view.shot;
+    if (!shot) throw new Error(`when: no shot${id ? ` "${id}"` : ""}`);
+    const needle = String(phrase).replace(/\s+/gu, "");
+    const words = (film.words ?? []).filter((w) => w.id === shot.id);
+    for (let i = 0; i < words.length; i++) {
+      let said = "";
+      for (let j = i; j < words.length; j++) {
+        said += words[j].text.replace(/\s+/gu, "");
+        if (said.startsWith(needle)) return words[i].start + off;
+        if (!needle.startsWith(said)) break;
+      }
+    }
+    const n = shot.narration, text = typeof n === "string" ? n : n?.[film.lang] ?? "";
+    const i = text.indexOf(phrase);
+    if (i < 0) return Infinity;
+    const voiced = Math.max(1, shot.end - shot.start - tail);
+    return shot.start + 0.1 + (voiced * i) / Math.max(1, text.length) + off;
+  }
+
+
+  // ---------------------------------------------------------------- effects (mechanisms, no looks)
+  // All pure functions of t: the same frame draws the same pixels in any order.
+
+  // Particles emitted at once (burst) or over a window, each with its own random draws. Returns the
+  // live ones with position, velocity, age and life progress p (0–1); you draw them.
+  // Motion is closed form with linear drag k and gravity g (px/s²), so any t is exact.
+  function particles(t, { seed = 1, count = 40, at = 0, over = 0, x = 0, y = 0, angle = -Math.PI / 2, spread = Math.PI * 2, speed = [200, 600], life = [0.4, 1], gravity = 0, drag = 0, size = [4, 10] } = {}) {
+    const R = rng(seed),
+      pick = (v) => (Array.isArray(v) ? lerp(v[0], v[1], R()) : v),
+      out = [];
+    for (let i = 0; i < count; i++) {
+      const born = at + (over > 0 ? (over * i) / count + R() * (over / count) : 0),
+        dir = angle + (R() - 0.5) * spread,
+        v = pick(speed),
+        L = pick(life),
+        s = pick(size),
+        r = R();
+      const a = t - born;
+      if (a < 0 || a > L) continue;
+      const vx = Math.cos(dir) * v,
+        vy = Math.sin(dir) * v;
+      let px, py, cvx, cvy;
+      if (drag > 0) {
+        const e = Math.exp(-drag * a);
+        px = x + (vx * (1 - e)) / drag;
+        py = y + (vy * (1 - e)) / drag + (gravity / drag) * a - (gravity / (drag * drag)) * (1 - e);
+        cvx = vx * e;
+        cvy = vy * e + (gravity / drag) * (1 - e);
+      } else {
+        px = x + vx * a;
+        py = y + vy * a + 0.5 * gravity * a * a;
+        cvx = vx;
+        cvy = vy + gravity * a;
+      }
+      out.push({ i, x: px, y: py, vx: cvx, vy: cvy, age: a, life: L, p: a / L, size: s, angle: dir, rand: r });
+    }
+    return out;
+  }
+
+  // A jagged bolt from a to b: midpoint displacement with a fixed seed. Returns {points, forks}
+  // (forks are shorter polylines that leave the main one). Draw them with glowLine.
+  function bolt(a, b, { seed = 1, detail = 4, jag = 0.22, forks = 2, forkLength = 0.35 } = {}) {
+    const R = rng(seed);
+    let pts = [a, b];
+    let amp = Math.hypot(b[0] - a[0], b[1] - a[1]) * jag;
+    for (let d = 0; d < detail; d++) {
+      const next = [pts[0]];
+      for (let i = 1; i < pts.length; i++) {
+        const [x0, y0] = pts[i - 1],
+          [x1, y1] = pts[i],
+          len = Math.hypot(x1 - x0, y1 - y0) || 1,
+          off = (R() - 0.5) * 2 * amp;
+        next.push([(x0 + x1) / 2 + (-(y1 - y0) / len) * off, (y0 + y1) / 2 + ((x1 - x0) / len) * off], pts[i]);
+      }
+      pts = next;
+      amp *= 0.55;
+    }
+    const out = [];
+    for (let f = 0; f < forks; f++) {
+      const from = Math.floor(lerp(0.2, 0.7, R()) * (pts.length - 1)),
+        [sx, sy] = pts[from],
+        main = Math.atan2(b[1] - a[1], b[0] - a[0]),
+        dir = main + (R() < 0.5 ? -1 : 1) * lerp(0.4, 0.9, R()),
+        len = Math.hypot(b[0] - a[0], b[1] - a[1]) * forkLength * lerp(0.6, 1, R());
+      out.push({ from: from / (pts.length - 1), points: bolt([sx, sy], [sx + Math.cos(dir) * len, sy + Math.sin(dir) * len], { seed: seed * 31 + f + 7, detail: Math.max(2, detail - 2), jag, forks: 0 }).points });
+    }
+    return { points: pts, forks: out };
+  }
+
+  // A polyline drawn as a light: wide soft halo, a mid band and a hot core, each blurred.
+  // Draw the part from `from` to `to` (0–1 along its length) to grow or retract it; taper (0–1) is
+  // the width left at the far end (1: even, 0.3: thins out like a bolt's tip).
+  function glowLine(c, points, { color = "#7fd0ff", halo = color, core = "#ffffff", width = 12 * unit, alpha = 1, from = 0, to = 1, taper = 1 } = {}) {
+    const part = from <= 0 && to >= 1 ? points : subpath(points, from, to);
+    if (part.length < 2 || !(alpha > 0)) return;
+    const L = pathLength(part) || 1;
+    const trace = (w) => {
+      if (taper >= 1) {
+        c.lineWidth = w;
+        c.beginPath();
+        c.moveTo(part[0][0], part[0][1]);
+        for (let i = 1; i < part.length; i++) c.lineTo(part[i][0], part[i][1]);
+        c.stroke();
+        return;
+      }
+      // Tapered: one segment at a time, its width set by how far along the whole line it sits.
+      let d = 0;
+      for (let i = 1; i < part.length; i++) {
+        const s = Math.hypot(part[i][0] - part[i - 1][0], part[i][1] - part[i - 1][1]);
+        c.lineWidth = w * lerp(1, taper, (from + ((d + s / 2) / L) * (to - from)) / 1);
+        c.beginPath();
+        c.moveTo(part[i - 1][0], part[i - 1][1]);
+        c.lineTo(part[i][0], part[i][1]);
+        c.stroke();
+        d += s;
+      }
+    };
+    c.save();
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    for (const [w, col, blur, a] of [[4, halo, 5, 0.45], [2, color, 2, 0.9], [0.8, core, 0.6, 1]]) {
+      c.globalAlpha = alpha * a;
+      c.strokeStyle = col;
+      c.shadowColor = col;
+      c.shadowBlur = width * blur;
+      trace(width * w);
+    }
+    c.restore();
+  }
+  function subpath(points, from, to) {
+    const L = pathLength(points),
+      a = clamp(from) * L,
+      b = clamp(to) * L,
+      out = [];
+    let d = 0;
+    for (let i = 1; i < points.length; i++) {
+      const [x0, y0] = points[i - 1],
+        [x1, y1] = points[i],
+        s = Math.hypot(x1 - x0, y1 - y0);
+      const lo = Math.max(a, d),
+        hi = Math.min(b, d + s);
+      if (hi >= lo && s > 0) {
+        const p0 = (lo - d) / s,
+          p1 = (hi - d) / s;
+        if (!out.length) out.push([lerp(x0, x1, p0), lerp(y0, y1, p0)]);
+        out.push([lerp(x0, x1, p1), lerp(y0, y1, p1)]);
+      }
+      d += s;
+    }
+    return out;
+  }
+
+  // A soft cloud (smoke, a fireball, dust) of overlapping lobes drawn on its own layer first, so
+  // the overlaps do not stack alpha into rings. fill: a colour, or (lobe) => colour/gradient.
+  const puffLayer = { canvas: null };
+  function puff(c, x, y, r, { seed = 1, lobes = 9, spread = 0.55, fill = "#888888", alpha = 1, blur = 0.15, squash = 1 } = {}) {
+    if (!(r > 0) || !(alpha > 0)) return;
+    const R = rng(seed),
+      size = Math.ceil(r * 2 * (1 + spread) + r * blur * 4);
+    let L = puffLayer.canvas;
+    if (!L || L.width < size || L.height < size) {
+      L = puffLayer.canvas = document.createElement("canvas");
+      L.width = L.height = Math.max(size, L?.width ?? 0);
+    }
+    const g = L.getContext("2d"),
+      o = size / 2;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, size, size);
+    g.filter = blur > 0 ? "blur(" + (r * blur).toFixed(1) + "px)" : "none";
+    for (let i = 0; i < lobes; i++) {
+      const ang = R() * Math.PI * 2,
+        dist = r * spread * Math.sqrt(R()),
+        lr = r * lerp(0.45, 0.8, R()),
+        lx = o + Math.cos(ang) * dist,
+        ly = o + Math.sin(ang) * dist * squash;
+      g.fillStyle = typeof fill === "function" ? fill({ i, x: lx, y: ly, r: lr, g }) : fill;
+      g.beginPath();
+      g.arc(lx, ly, lr, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.filter = "none";
+    c.save();
+    c.globalAlpha *= alpha;
+    c.drawImage(L, 0, 0, size, size, x - o, y - o, size, size);
+    c.restore();
+  }
+
+  // An expanding ring (a shockwave, a ripple on the ground): k is progress 0–1; squash < 1 lays it flat.
+  function shockwave(c, x, y, k, { radius = 300 * unit, from = 0.1, width = 14 * unit, color = "#ffffff", glow = color, squash = 1, fade = true } = {}) {
+    if (!(k > 0) || k >= 1) return;
+    const r = radius * lerp(from, 1, easings.expoOut(k));
+    c.save();
+    c.globalAlpha *= fade ? (1 - k) ** 1.3 : 1;
+    c.strokeStyle = color;
+    c.shadowColor = glow;
+    c.shadowBlur = width * 2;
+    c.lineWidth = width * (1 - 0.7 * k);
+    c.beginPath();
+    c.ellipse(x, y, r, r * squash, 0, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+  }
 
   return {
     shotTime,
@@ -1040,6 +1587,13 @@ window.__filmKit = function (view, film) {
     // Under motionBlur a step change blends two poses in that one frame.
     step: (t, fps = 12) => Math.floor(t * fps + 1e-6) / fps,
     zlerp,
+    lerp,
+    clamp,
+    particles,
+    bolt,
+    glowLine,
+    puff,
+    shockwave,
     pulse: PULSE,
     slam,
     camera,
@@ -1124,8 +1678,12 @@ window.__filmKit = function (view, film) {
     cursor,
     cover,
     focusShot, steps, tutorialLayout,
+    diagram, viewAt, token, glow, dim, chapters, when, box: boxOf,
     grade,
     grain,
     vignette,
+    typeline,
+    transition,
+    post,
   };
 };

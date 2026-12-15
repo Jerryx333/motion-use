@@ -157,7 +157,7 @@ const chrome = async () => {
 test("text check measures a real film: a callout off the right edge from 1 to 2 s", { timeout: 180000 }, async (t) => {
   if (!(await chrome())) return t.skip("no Chrome for rendering");
   const dir = temp();
-  initFilm({ lang: "en", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "en", format: "landscape" }, dir);
   const file = path.join(dir, "film.json");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   Object.assign(data, { voiceover: false, music: "none", duration: 3, shots: [{ id: "only", start: 0, end: 3, purpose: "probe", action: "a callout slides out" }] });
@@ -211,7 +211,7 @@ test("collision check: a cross-fade of two strings in one spot is a run; plates,
 test("text check measures a real film: two stamps cross-fading in one spot collide, a plated subtitle does not", { timeout: 180000 }, async (t) => {
   if (!(await chrome())) return t.skip("no Chrome for rendering");
   const dir = temp();
-  initFilm({ lang: "zh", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh", format: "landscape" }, dir);
   const file = path.join(dir, "film.json");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   Object.assign(data, { voiceover: false, music: "none", duration: 3, shots: [{ id: "only", start: 0, end: 3, purpose: "probe", action: "one stamp hands over to the next" }] });

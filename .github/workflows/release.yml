@@ -1,3 +1,4 @@
+# Forks (repository owner other than leeguooooo) always run on GitHub-hosted runners: the build Mac is not theirs.
 name: Release
 on:
   push:
@@ -28,7 +29,7 @@ jobs:
       ref: ${{ inputs.ref || inputs.tag || github.ref }}
   release:
     needs: native
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') && 'ubuntu-latest' || fromJSON('["self-hosted","build"]') }}
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -49,10 +50,10 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$(git rev-parse HEAD)" = "$(git rev-parse "$RELEASE_TAG^{commit}")"
       - name: ffmpeg (the media tests probe and cut real files)
-        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+        run: if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; else command -v ffmpeg >/dev/null || brew install ffmpeg; fi
       - run: npm ci --ignore-scripts
       - run: npm run lint
-      - run: npm test
+      - run: node --test --test-concurrency=1 test/*.test.mjs
       - run: node scripts/licenses.mjs > /dev/null
       - run: node scripts/package-release.mjs
       - name: verify the archive installs
@@ -60,7 +61,14 @@ jobs:
           MOTION_USE_HOME="$RUNNER_TEMP/h" MOTION_USE_BIN_DIR="$RUNNER_TEMP/b" MOTION_USE_SKILL=0 MOTION_USE_ARCHIVE="$(ls dist/motion-use-v*.tar.gz)" sh install.sh
           "$RUNNER_TEMP/b/motion-use" --version
       # motion-render for each platform, built by native.yml
+      - name: take the local hand-off (self-hosted)
+        if: ${{ (vars.USE_HOSTED_RUNNERS != 'true' && github.repository_owner == 'leeguooooo') }}
+        run: |
+          d="$HOME/.ci-artifacts/motion-use/$GITHUB_RUN_ID"
+          cp "$d"/motion-render-v*.tar.gz "$d"/motion-render-v*.tar.gz.sha256 dist/
+          rm -rf "$d"
       - uses: actions/download-artifact@v4
+        if: ${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') }}
         with:
           pattern: motion-render-*
           path: dist
@@ -70,8 +78,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           assets=(dist/motion-use-v*.tar.gz dist/motion-use-v*.tar.gz.sha256 dist/motion-render-v*.tar.gz dist/motion-render-v*.tar.gz.sha256)
-          test "${#assets[@]}" -eq 10
-          (cd dist && sha256sum -c ./*.sha256)
+          # motion-use + motion-render for each platform native.yml built: 4 platforms on GitHub-hosted
+          # runners (USE_HOSTED_RUNNERS=true), darwin-arm64 alone on the self-hosted build Mac.
+          test "${#assets[@]}" -eq "$([ "${{ (vars.USE_HOSTED_RUNNERS == 'true' || github.repository_owner != 'leeguooooo') }}" = true ] && echo 10 || echo 4)"
+          (cd dist && if command -v sha256sum >/dev/null; then sha256sum -c ./*.sha256; else shasum -a 256 -c ./*.sha256; fi)
           if gh release view "$RELEASE_TAG" --json isDraft > "$RUNNER_TEMP/release.json"; then
             if test "$(node -p "require(process.env.RUNNER_TEMP + '/release.json').isDraft")" = false; then
               echo "Release $RELEASE_TAG is already public; leaving its immutable assets unchanged"

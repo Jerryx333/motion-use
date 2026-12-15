@@ -94,9 +94,9 @@ test("say composes with selected audio, tone comparison and exact listening revi
   assert.equal(checkNarration(narrationItems(project), { run }).ok, false);
 });
 
-test("new films default to narration; a soundtrack alone never satisfies delivery", () => {
+test("narration is optional: a film without any is silent; written narration must reach delivery", () => {
   const dir = temp();
-  initFilm({ lang: "en", format: "square" }, dir);
+  initFilm({ template: "story", lang: "en", format: "square" }, dir);
   const c = checkFilm(dir);
   assert.equal(c.ok, true);
   assert.ok(c.film.narrationConfig);
@@ -110,7 +110,18 @@ test("new films default to narration; a soundtrack alone never satisfies deliver
     d = JSON.parse(fs.readFileSync(file));
   for (const s of d.shots) delete s.narration;
   fs.writeFileSync(file, JSON.stringify(d));
-  assert.equal(checkFilm(dir).ok, false);
+  // No narration anywhere: a silent film, not an error.
+  const silent = checkFilm(dir);
+  assert.equal(silent.ok, true);
+  assert.equal(silent.film.narrationConfig, null);
+  // One language narrated, another not: that is an error.
+  d.languages = ["en", "zh"];
+  d.copy.zh = d.copy.en;
+  d.shots[0].narration = { en: "Hello." };
+  fs.writeFileSync(file, JSON.stringify(d));
+  assert.ok(checkFilm(dir).report.errors.some((e) => e.path === "$.narration.zh"));
+  for (const s of d.shots) delete s.narration;
+  d.languages = ["en"];
   d.voiceover = false;
   fs.writeFileSync(file, JSON.stringify(d));
   assert.equal(checkFilm(dir, { requireNarration: true }).ok, true);
@@ -118,7 +129,7 @@ test("new films default to narration; a soundtrack alone never satisfies deliver
 
 test("language-specific voices are isolated and speech cannot overrun its authored window", async () => {
   const dir = temp();
-  initFilm({ lang: "zh,en", format: "landscape" }, dir);
+  initFilm({ template: "story", lang: "zh,en", format: "landscape" }, dir);
   const file = path.join(dir, "film.json"),
     d = JSON.parse(fs.readFileSync(file));
   d.narration = { zh: "你好", en: "Hello" };

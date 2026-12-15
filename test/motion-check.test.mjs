@@ -79,7 +79,7 @@ test("a hard cut is a transition, not motion", () => {
 
 test("look, camera and on-screen text checks map storyboard rules onto film.json", () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "mu-look-"));
-  initFilm({ lang: "zh,en", format: "landscape" }, d);
+  initFilm({ template: "story", lang: "zh,en", format: "landscape" }, d);
   const data = JSON.parse(fs.readFileSync(path.join(d, "film.json"), "utf8"));
   data.voiceover = false;
   assert.deepEqual(validateFilm(data, d).errors, []);
@@ -92,9 +92,13 @@ test("look, camera and on-screen text checks map storyboard rules onto film.json
     f(x);
     return validateFilm(x, d);
   };
-  assert.ok(warn((x) => delete x.look).warnings.some((w) => w.path === "$.look"));
-  assert.ok(warn((x) => (x.look.palette = ["#f3ede2", "#5b3fd1", "#111111"])).errors.some((e) => /blue-purple/.test(e.message)));
-  assert.deepEqual(warn((x) => ((x.look.palette = ["#f3ede2", "#5b3fd1", "#111111"]), (x.look.allowBluePurple = "night sky"))).errors, []);
+  // look is optional and a blue-purple palette is a note, never an error.
+  assert.ok(!warn((x) => delete x.look).warnings.some((w) => w.path === "$.look"));
+  assert.deepEqual(warn((x) => delete x.look).errors, []);
+  const bp = warn((x) => (x.look.palette = ["#f3ede2", "#5b3fd1", "#111111"]));
+  assert.deepEqual(bp.errors, []);
+  assert.ok(bp.warnings.some((w) => /blue-purple/.test(w.message)));
+  assert.ok(!warn((x) => ((x.look.palette = ["#f3ede2", "#5b3fd1", "#111111"]), (x.look.allowBluePurple = "night sky"))).warnings.some((w) => /blue-purple/.test(w.message)));
   assert.ok(warn((x) => (x.look.palette = "neon")).errors.some((e) => e.path === "$.look.palette"));
   assert.ok(warn((x) => (x.shots[1].action = "Three bullet points appear one by one")).warnings.some((w) => w.path === "$.shots[1].action"));
   assert.ok(warn((x) => (x.shots[0].text = { zh: "今天我们来讲一个非常重要的问题", en: "x" })).warnings.some((w) => /opening shot/.test(w.message)));
@@ -142,7 +146,7 @@ test("built-in music moods are deterministic, accept accents and validate", asyn
     assert.ok(!a.equals(synthMusic(mood, 3)), `${mood} hit changes the audio`);
   }
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "mu-music-"));
-  initFilm({ lang: "en", format: "landscape" }, d);
+  initFilm({ template: "story", lang: "en", format: "landscape" }, d);
   const data = JSON.parse(fs.readFileSync(path.join(d, "film.json"), "utf8"));
   data.voiceover = false;
   delete data.bpm;
