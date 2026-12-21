@@ -19,8 +19,11 @@ const newer = (a, b) => {
 
 export async function latestRelease(timeoutMs = 2000) {
   const headers = { Accept: "application/vnd.github+json", "User-Agent": "motion-use" };
-  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  const api = `https://api.github.com/repos/${REPO}/releases/latest`;
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  let res = await fetch(api, { headers: token ? { ...headers, Authorization: `Bearer ${token}` } : headers, signal: AbortSignal.timeout(timeoutMs) });
+  // A stale or under-scoped token must not break the check: retry once anonymously.
+  if (token && (res.status === 401 || res.status === 403)) res = await fetch(api, { headers, signal: AbortSignal.timeout(timeoutMs) });
   if (res.ok) {
     const { tag_name } = await res.json();
     return String(tag_name).replace(/^v/, "");

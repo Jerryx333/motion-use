@@ -172,3 +172,33 @@ test("a rate-limited GitHub API falls back to the releases page redirect", async
     globalThis.fetch = real;
   }
 });
+
+test("the update check sends GH_TOKEN and retries anonymously when the token is rejected", async () => {
+  const { latestRelease } = await import("../src/update.mjs");
+  const real = globalThis.fetch;
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+  const seen = [];
+  try {
+    process.env.GH_TOKEN = "gh-test";
+    process.env.GITHUB_TOKEN = "github-test";
+    globalThis.fetch = async (url, init = {}) => {
+      seen.push(init.headers?.Authorization ?? null);
+      return new Response(JSON.stringify({ tag_name: "v1.2.3" }), { status: 200 });
+    };
+    assert.equal(await latestRelease(), "1.2.3");
+    assert.deepEqual(seen, ["Bearer gh-test"], "GH_TOKEN wins over GITHUB_TOKEN");
+
+    seen.length = 0;
+    delete process.env.GH_TOKEN;
+    globalThis.fetch = async (url, init = {}) => {
+      const auth = init.headers?.Authorization ?? null;
+      seen.push(auth);
+      return auth ? new Response("{}", { status: 401 }) : new Response(JSON.stringify({ tag_name: "v4.5.6" }), { status: 200 });
+    };
+    assert.equal(await latestRelease(), "4.5.6");
+    assert.deepEqual(seen, ["Bearer github-test", null], "a rejected token is retried once without it");
+  } finally {
+    globalThis.fetch = real;
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+});
