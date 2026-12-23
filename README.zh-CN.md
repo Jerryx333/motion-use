@@ -4,6 +4,12 @@
 
 让 coding agent 当导演：先规划镜头里的动作，再写按时间精确计算的动画，在本地渲染，最后检查交付的 MP4。支持中英文，横版、竖版和方形，字体和素材都在本地。需要快速出讲解视频时，场景模板仍然可用。
 
+<p align="center">
+  <a href="#环境要求">环境要求</a> · <a href="#导演模式默认">导演模式（默认）</a> · <a href="#场景模板">场景模板</a> · <a href="#命令">命令</a>
+</p>
+
+做产品演示，先按旁白安排每个镜头的动作。几页版式相近的讲解短片，可以直接选场景模板。渲染前用 `motion-use doctor` 检查本机环境。
+
 下面这支推广片就是用 motion-use 自己导演和渲染的：60 秒、60fps，中文旁白和烧录字幕。画面里都是真东西：用 motion-use 做的片子、其中一支的源码，还有 `verify`、`still --guides`、`voiceover check` 的真实输出。[源码和导演记录](examples/motion-use-film/)。之前那支 three.js 推广片在 [examples/motion-use-promo](examples/motion-use-promo/)。
 
 https://github.com/user-attachments/assets/0ee1c904-c84a-43a9-911a-9ce935102642
