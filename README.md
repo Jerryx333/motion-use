@@ -4,6 +4,12 @@ English | [中文](README.zh-CN.md)
 
 Direct a film with your coding agent: plan the action, author exact-time animation, render locally, then inspect the delivered MP4. Chinese/English, landscape/portrait/square, local fonts and assets. Scene templates remain available for quick explainers.
 
+<p align="center">
+  <a href="#requirements">Requirements</a> · <a href="#directed-films-default">Directed films (default)</a> · <a href="#scene-templates">Scene templates</a> · <a href="#commands">Commands</a>
+</p>
+
+For a narrated product demo, start with a shot plan and time each action to the voice track. For a short explainer with repeated layouts, pick a scene template. Run `motion-use doctor` to check your machine before rendering.
+
 Cast the narrator before generating the full script: `voiceover audition <plan.json> --out <fresh-dir>` creates same-script samples and an offline listening page. A trusted `command` TTS bridge supports explicit external models and performance direction; model/settings changes invalidate generated audio. See [voice casting](references/voice-casting.md). ASR checks reading, not naturalness or suitability.
 
 Source footage and music as part of direction. New projects include `SOURCES.md`
